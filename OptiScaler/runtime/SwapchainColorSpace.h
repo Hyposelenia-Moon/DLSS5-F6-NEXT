@@ -1,5 +1,5 @@
 #pragma once
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 #include <optional>
 
 namespace SwapchainColorSpace
@@ -26,8 +26,10 @@ inline bool ExplicitSdr(IDXGIObject* chain) noexcept
 
 inline DXGI_COLOR_SPACE_TYPE ForPicture(IDXGIObject* presenter, DXGI_FORMAT format, IDXGIObject* unmodifiedCopySource = nullptr) noexcept
 {
-    return Read(unmodifiedCopySource ? unmodifiedCopySource : presenter).value_or(format == DXGI_FORMAT_R16G16B16A16_FLOAT ?
-        DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    return Read(unmodifiedCopySource ? unmodifiedCopySource : presenter).value_or(
+        format == DXGI_FORMAT_R16G16B16A16_FLOAT ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 :
+        format == DXGI_FORMAT_R10G10B10A2_UNORM ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 :
+                                                  DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
 }
 
 inline HRESULT Write(IDXGIObject* chain, DXGI_COLOR_SPACE_TYPE value) noexcept

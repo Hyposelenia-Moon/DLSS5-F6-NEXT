@@ -14,6 +14,7 @@
 #include <runtime/PipelineTiming.h>
 #include <runtime/ZzzSourceCpuTimeline.h>
 #include <runtime/DeferredDestroy.h>
+#include <runtime/OutputColorSpaceState.h>
 #include "wrapped_swapchain.h"
 #include "ProviderOutputQueue.h"
 #include <dlssnr/DlssNr.h>
@@ -88,118 +89,8 @@ static HANDLE resizeFenceEvent = nullptr;
 
 static void UpdateOutputColorSpace(DXGI_COLOR_SPACE_TYPE colorSpace)
 {
-    auto& state = State::Instance();
-
-    OutputColorSpace info {};
-    info.dxgiColorSpace = colorSpace;
-
-    switch (colorSpace)
-    {
-        // ------------------------------------------------------------
-        // SDR / Rec.709
-        // ------------------------------------------------------------
-
-    case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709:
-        info.transfer = ColorTransfer::SRGB;
-        info.primaries = ColorPrimaries::Rec709;
-        info.range = ColorRange::Full;
-        info.model = ColorModel::RGB;
-        info.valid = true;
-
-        break;
-
-    case DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P709:
-        info.transfer = ColorTransfer::SRGB;
-        info.primaries = ColorPrimaries::Rec709;
-        info.range = ColorRange::Studio;
-        info.model = ColorModel::RGB;
-        info.valid = true;
-
-        break;
-
-        // ------------------------------------------------------------
-        // scRGB / linear Rec.709
-        // ------------------------------------------------------------
-
-    case DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709:
-        info.transfer = ColorTransfer::Linear;
-        info.primaries = ColorPrimaries::Rec709;
-        info.range = ColorRange::Full;
-        info.model = ColorModel::RGB;
-        info.valid = true;
-
-        break;
-
-        // ------------------------------------------------------------
-        // HDR10 / PQ / Rec.2020
-        // ------------------------------------------------------------
-
-    case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
-        info.transfer = ColorTransfer::PQ;
-        info.primaries = ColorPrimaries::Rec2020;
-        info.range = ColorRange::Full;
-        info.model = ColorModel::RGB;
-        info.valid = true;
-
-        break;
-
-    case DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020:
-        info.transfer = ColorTransfer::PQ;
-        info.primaries = ColorPrimaries::Rec2020;
-        info.range = ColorRange::Studio;
-        info.model = ColorModel::RGB;
-        info.valid = true;
-
-        break;
-
-    case DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020:
-    case DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020:
-        info.transfer = ColorTransfer::PQ;
-        info.primaries = ColorPrimaries::Rec2020;
-        info.range = ColorRange::Studio;
-        info.model = ColorModel::YCbCr;
-        info.valid = true;
-
-        break;
-
-        // ------------------------------------------------------------
-        // HLG / Rec.2020
-        // ------------------------------------------------------------
-
-    case DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020:
-        info.transfer = ColorTransfer::HLG;
-        info.primaries = ColorPrimaries::Rec2020;
-        info.range = ColorRange::Full;
-        info.model = ColorModel::YCbCr;
-        info.valid = true;
-
-        break;
-
-    case DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020:
-        info.transfer = ColorTransfer::HLG;
-        info.primaries = ColorPrimaries::Rec2020;
-        info.range = ColorRange::Studio;
-        info.model = ColorModel::YCbCr;
-        info.valid = true;
-
-        break;
-
-        // ------------------------------------------------------------
-        // Unknown / unsupported
-        // ------------------------------------------------------------
-
-    default:
-        info.transfer = ColorTransfer::Unknown;
-        info.primaries = ColorPrimaries::Unknown;
-        info.range = ColorRange::Unknown;
-        info.model = ColorModel::Unknown;
-        info.valid = false;
-
-        break;
-    }
-
-    state.outputColorSpace = info;
-
+    OutputColorSpaceState::Update(colorSpace);
+    const auto& info = State::Instance().outputColorSpace;
     LOG_INFO("Output color space updated: DXGI: {}, Transfer: {}, Primaries: {}, Range: {}, Model: {}, Valid: {}",
              magic_enum::enum_name(info.dxgiColorSpace), magic_enum::enum_name(info.transfer),
              magic_enum::enum_name(info.primaries), magic_enum::enum_name(info.range),

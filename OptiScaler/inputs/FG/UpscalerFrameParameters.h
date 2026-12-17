@@ -50,6 +50,10 @@ struct FeatureParameters
     Extent target;
     Extent display;
     bool hdr = false;
+    // Presentation-side HDR (RenoDX/ReShade HDR10 output) is distinct from the
+    // SR input HDR flag. FG providers need the output encoding for their
+    // swapchain join even when upscaling an SDR source.
+    bool outputHdr = false;
     bool invertedDepth = false;
     bool jitteredMotionVectors = false;
     bool lowResolutionMotionVectors = false;
@@ -197,7 +201,7 @@ template <class Constants, class Flags> inline Constants MakeFgConstants(const U
     Constants constants {};
     constants.displayWidth = frame.feature.display.width;
     constants.displayHeight = frame.feature.display.height;
-    if (frame.feature.hdr)
+    if (frame.feature.hdr || frame.feature.outputHdr)
         constants.flags |= Flags::Hdr;
     if (frame.feature.invertedDepth)
         constants.flags |= Flags::InvertedDepth;

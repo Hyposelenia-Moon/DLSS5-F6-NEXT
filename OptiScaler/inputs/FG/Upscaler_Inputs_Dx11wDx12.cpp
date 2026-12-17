@@ -9,6 +9,7 @@
 #include <inputs/taa/TaaSourceOutput.h>
 #include <inputs/taa/TaaSharedInputsDx11.h>
 #include <runtime/GuideCapture.h>
+#include <runtime/OutputColorSpaceState.h>
 #include <upscalers/IFeature_Dx11wDx12.h>
 #include <dlssnr/DlssNrFeature_Dx12.h>
 #include <Util.h>
@@ -90,10 +91,11 @@ void UpscalerInputsDx11wDx12::UpscaleStart(NVSDK_NGX_Parameter* InParameters, IF
     if (InParameters == nullptr || feature == nullptr)
         return;
     auto& cfg = *Config::Instance();
-    const auto frame = fg_inputs::ReadFrameParameters(
+    auto frame = fg_inputs::ReadFrameParameters(
         *InParameters, *feature, cfg, State::Instance().lastFGFrameTime,
         { OptiKeys::FSR_NearPlane, OptiKeys::FSR_FarPlane, OptiKeys::FSR_CameraFovVertical,
           OptiKeys::FSR_ViewSpaceToMetersFactor });
+          frame.feature.outputHdr = OutputColorSpaceState::IsPq();
     State::Instance().lastFsrCameraFar = frame.cameraFar.value;
     State::Instance().lastFsrCameraNear = frame.cameraNear.value;
 

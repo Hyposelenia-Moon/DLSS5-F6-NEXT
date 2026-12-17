@@ -1,0 +1,37 @@
+name: build-optiscaler-hdr10
+
+on:
+  push:
+    branches: [ hdr10 ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build OptiScaler (Release x64)
+        shell: pwsh
+        run: |
+          $repoRoot = (Get-Location).Path
+          New-Item -ItemType Directory -Force -Path "$repoRoot/build" | Out-Null
+          $saved = $env:_CL_
+          try {
+            $env:_CL_ = "/MP8 /FS"
+            msbuild .\OptiScaler\OptiScaler.vcxproj /t:Build /m:1 `
+              /p:Configuration=Release /p:Platform=x64 `
+              "/p:SolutionDir=$repoRoot/" "/p:IntDir=$repoRoot/build/obj/" `
+              "/p:OutDir=$repoRoot/build/out/" /p:PostBuildEventUseInBuild=false `
+              /fileLogger "/fileLoggerParameters:LogFile=$repoRoot/build/msbuild.log;Verbosity=normal;Encoding=UTF-8"
+            if ($LASTEXITCODE -ne 0) { throw "MSBuild failed: $LASTEXITCODE" }
+          } finally { $env:_CL_ = $saved }
+
+      - name: Upload OptiScaler.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: OptiScaler-hdr10
+          path: build/out/OptiScaler.dll
+          if-no-files-found: error

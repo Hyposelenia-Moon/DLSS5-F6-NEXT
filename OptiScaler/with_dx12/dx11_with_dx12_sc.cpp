@@ -10,6 +10,8 @@
 #include <runtime/GameIdentity.h>
 #include <runtime/PipelineTiming.h>
 #include <runtime/DeferredDestroy.h>
+#include <runtime/OutputColorSpaceState.h>
+#include <runtime/SwapchainColorSpace.h>
 #include <runtime/SourcePresent.h>
 #include <wrapped/wrapped_swapchain.h>
 #include <framegen/FinalOutputEndpoint.h>
@@ -1211,7 +1213,16 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookSetColorSpace1(DXGI_COLOR_SPACE_TYPE 
     // GetBuffer exposes _real's game-authored pixels. A successful declaration
     // through this wrapper therefore belongs to that source, even when only
     // the DX12 child is presented. Do not infer it from the child's metadata.
-    if (SUCCEEDED(result)) SwapchainColorSpace::Write(_real, ColorSpace);
+    if (SUCCEEDED(result))
+    {
+        // ReShade/RenoDX declares HDR10 on the DX12 presenter; the hidden DX11
+        // source keeps its own declaration. Record both and keep State in sync,
+        // otherwise FG/menu still classify the output as SDR.
+        SwapchainColorSpace::Write(_real, ColorSpace);
+        if (_fgSwapChain != nullptr) SwapchainColorSpace::Write(_fgSwapChain, ColorSpace);
+        OutputColorSpaceState::Update(ColorSpace);
+        LOG_INFO("Dx11wDx12SC color space declared: {}", (UINT) ColorSpace);
+    }
     SetLastError(error);
     return result;
 }
