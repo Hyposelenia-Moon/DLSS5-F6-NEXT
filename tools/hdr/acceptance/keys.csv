@@ -1,0 +1,47 @@
+group,key,label,default,alternate1,alternate2,scene
+base,DumpLUTShaders,导出 LUT 着色器,0,1,,highlights
+base,SettingsMode,设置模式,2,0,1,ui
+base,uiLanguage,语言,zh-CN,en-US,,ui
+visible,ToneMapType,色调映射器,1,0,2,highlights
+visible,ToneMapPeakNits,峰值亮度,1000,800,1200,highlights
+visible,ToneMapGameNits,游戏亮度,500,425,475,highlights
+visible,ToneMapScaling,显示映射器,0,1,,night
+visible,NativeFilmicStrength,原生胶片曲线强度,100,50,0,highlights
+visible,BloomStrengthV2,泛光强度,50,0,70,night
+visible,LUTStrength,LUT 强度,100,0,50,night
+visible,ColorGradeStrength,色彩调整强度,100,0,50,night
+visible,ColorGradeExposure,曝光,1.10,1,1.15,highlights
+visible,ColorGradeHighlights,高光,55,45,65,highlights
+visible,ColorGradeShadows,阴影,50,40,60,dark
+visible,ColorGradeContrast,对比度,50,40,60,dark
+visible,ColorGradeContrastHighlights,高光对比度,90,80,100,highlights
+visible,ColorGradeContrastShadows,阴影对比度,90,80,100,dark
+visible,ColorGradeAdaptationContrast,适应对比度,100,50,75,dark
+visible,ColorGradeSaturation,饱和度,50,40,60,night
+visible,ColorGradeHighlightSaturation,高光饱和度,50,40,60,highlights
+visible,ColorGradeBlowout,高光溢出,0,25,50,highlights
+visible,ColorGradeHueCorrection,色相恢复,0,25,50,night
+visible,ColorGradeSaturationCorrection,纯度,100,50,75,night
+visible,ColorGradeHueShift,高光纯度偏移,50,40,60,highlights
+visible,SceneGammaCorrection,伽马校正,1,0,2,dark
+visible,ToneMapUINits,界面亮度,400,250,350,ui
+visible,GammaCorrection,界面伽马校正,1,0,2,ui
+visible,VideoAutoHDR,视频自动 HDR,1,0,,video
+visible,ToneMapVideoNits,视频峰值亮度,600,400,800,video
+filmic,SDRFilmicColorGradeAdaptationContrast,SDR Filmic 适应对比度,100,50,75,dark
+filmic,SDRFilmicColorGradeBlowout,SDR Filmic 高光溢出,0,25,50,highlights
+filmic,SDRFilmicColorGradeContrast,SDR Filmic 对比度,50,40,60,dark
+filmic,SDRFilmicColorGradeContrastHighlights,SDR Filmic 高光对比度,100,80,90,highlights
+filmic,SDRFilmicColorGradeContrastShadows,SDR Filmic 阴影对比度,100,80,90,dark
+filmic,SDRFilmicColorGradeExposure,SDR Filmic 曝光,1,0.95,1.10,highlights
+filmic,SDRFilmicColorGradeHighlights,SDR Filmic 高光,55,45,65,highlights
+filmic,SDRFilmicColorGradeHighlightSaturation,SDR Filmic 高光饱和度,50,40,60,highlights
+filmic,SDRFilmicColorGradeHueCorrection,SDR Filmic 色相恢复,0,25,50,night
+filmic,SDRFilmicColorGradeHueShift,SDR Filmic 高光纯度偏移,50,40,60,highlights
+filmic,SDRFilmicColorGradeSaturation,SDR Filmic 饱和度,50,40,60,night
+filmic,SDRFilmicColorGradeSaturationCorrection,SDR Filmic 纯度,100,50,75,night
+filmic,SDRFilmicColorGradeShadows,SDR Filmic 阴影,50,40,60,dark
+filmic,SDRFilmicColorGradeStrength,SDR Filmic 色彩调整强度,100,0,50,night
+filmic,SDRFilmicLUTStrength,SDR Filmic LUT 强度,0,50,100,night
+filmic,SDRFilmicToneMapGameNits,SDR Filmic 游戏亮度,100,125,175,highlights
+filmic,SDRFilmicToneMapScaling,SDR Filmic 显示映射器,0,1,,night

@@ -120,6 +120,11 @@ struct FinishedChoice
     Screen screen = Screen::Sdr;
     uint32_t shaderConversion = 0; // for the shared pass: 3 when gamma 2.2 is re-encoded as sRGB, else 0
     Choice choice;
+
+    bool MatchesNativeHdr(Screen declared) const noexcept
+    {
+        return supported && screen == declared && screen != Screen::Sdr;
+    }
 };
 
 // detectedKnown: the colour space is one of the three. detected: which. isFp16 / isUnorm: R16G16B16A16_FLOAT, or

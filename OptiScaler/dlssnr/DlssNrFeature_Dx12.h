@@ -178,7 +178,7 @@ void FinishedPictureDx11BridgeOutputHandoff(ID3D12CommandQueue* queue, ID3D12Gra
 // orderedProducerQueue is covered by the wrapper's successful DX11->copy->present wait chain.
 FinishedPictureOutcome ApplyToFinishedPictureDx11Bridge(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue,
                                      ID3D12CommandQueue* orderedProducerQueue, IDXGISwapChain* unmodifiedCopySource,
-                                     GuideSourceMetadata::Ptr selectedSource = {});
+                                     GuideSourceMetadata::Ptr selectedSource = {}, bool allowNrFrame = true);
 
 // Finished Picture while the game's own frame generation runs: the edit is applied to the
 // DLSSG.HUDLess/Backbuffer inputs at the DLSS-G evaluate, preserving HUD and parameter

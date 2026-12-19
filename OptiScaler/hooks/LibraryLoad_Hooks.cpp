@@ -1,5 +1,6 @@
 #include "pch.h"
 #include <runtime/F6InputPolicy.h>
+#include <with_dx12/F6HdrAddon.h>
 #include "LibraryLoad_Hooks.h"
 
 #include <Config.h>
@@ -179,7 +180,9 @@ void LibraryLoadHooks::ObserveExecutable(HMODULE module, std::wstring_view reque
     const auto savedError=GetLastError();
     struct RestoreError { DWORD value; ~RestoreError() { SetLastError(value); } } restore{savedError};
     LibraryLoading::InternalLoad::notify.store(SchedulePending,std::memory_order_release);
-    const bool nvapiRole=Named(LibraryFilename(requested),nvapiNamesW);
+    const auto filename = LibraryFilename(requested);
+    f6hdr::ObserveExecutableName(filename);
+    const bool nvapiRole=Named(filename,nvapiNamesW);
     observations.RequestScan();
     if (!nvapiRole && !InterestingModule(ModulePath(module))) { ProcessPending(); SchedulePending(); return; }
     observations.Enqueue(module,nvapiRole);

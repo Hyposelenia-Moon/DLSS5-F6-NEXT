@@ -1,0 +1,17 @@
+{
+  "schema": "F6.HDR.paths/1",
+  "files": {
+    "Bridge": "",
+    "sm86": "",
+    "FuFu": "",
+    "Opti": "",
+    "F6Mod": "",
+    "ReShade": "",
+    "OptiIni": "",
+    "sm86Ini": "",
+    "HdrIni": "",
+    "extra.BridgeConfig": "",
+    "extra.FuFuConfig": "",
+    "extra.ReShadeConfig": ""
+  }
+}

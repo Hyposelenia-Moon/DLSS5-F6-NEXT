@@ -1,0 +1,17 @@
+diff --git a/src/HoYoShadeHub/Features/Plugins/GlobalPluginPage.xaml.cs b/src/HoYoShadeHub/Features/Plugins/GlobalPluginPage.xaml.cs
+--- a/src/HoYoShadeHub/Features/Plugins/GlobalPluginPage.xaml.cs
++++ b/src/HoYoShadeHub/Features/Plugins/GlobalPluginPage.xaml.cs
+@@ -1930,6 +1930,13 @@
+             var snapshot = await Task.Run(() => ReadOptiScalerData(overlay, versions, expandedBuilds,
+                 expandedSources, cancellationToken), cancellationToken).WaitAsync(cancellationToken);
+             cancellationToken.ThrowIfCancellationRequested();
++            // Overlay import can force this refresh before LoadPageAsync publishes the catalogue.
++            if (_names is null)
++            {
++                var names = await Task.Run(CatalogNameStore.Load, cancellationToken);
++                cancellationToken.ThrowIfCancellationRequested();
++                _names ??= names;
++            }
+             foreach (var item in snapshot.Builds) ApplySavedNames(item);
+             _allOptiScalerBuilds = snapshot.Builds;
+             _allOptiScalerSources = snapshot.Sources;

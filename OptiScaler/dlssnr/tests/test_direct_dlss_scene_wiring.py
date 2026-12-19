@@ -53,7 +53,7 @@ scene = block(late, "if (bridgeScene)\n        {")
 require("frame.NativeSceneRoute = true" in scene and "PopulateNativeSceneContract" in scene,
         "source carries scene identity to actual consumer validation")
 require("if ((zzzFlowRequested || (!bridgeScene && slot.dx11Bridge) || residentFlowRequested)" in late and
-        "if ((!orderedDisplayFlow || (nativeZzz && zzzLegacyFlowRequested && !zzzReconstruction)) || residentFlowRequested)" in late,
+        "if (((!orderedDisplayFlow || (nativeZzz && zzzLegacyFlowRequested && !zzzReconstruction)) || residentFlowRequested) && Late::pictureTrust->BuildGuides(" in " ".join(late.split()),
         "ordinary NGX scene and presented reconstruction cannot silently replace model MV with optical flow")
 require("if (bridgeScene || (nativeFreshColorRoute" in late,
         "scene endpoint commits its own owner/shape so history does not reset every frame")
@@ -114,7 +114,7 @@ require(source_feature.index("sourceNrResult = DlssNr::EvaluateSourceOutput") < 
         source_feature.index("Dx12CommandQueue->ExecuteCommandLists") < source_feature.index("if (!CopyBackOutput(outputCopy, canDeliver))"),
         "NR records before the same source Execute and original DX11 handoff")
 require("(sourceOutputNr || orderedOutput) ? IFeature_Dx12::OutputPolicy::RequireCompleteChain" in feature and
-        "dx12Feature->Evaluate(cmdList, InParameters, &recordedOutput, policy)" in feature,
+        "dx12Feature->EvaluateForDx11Bridge(cmdList, InParameters, &recordedOutput, policy," in feature,
         "legacy and receipt ABI both require the provider's current written output")
 require("currentSourceNr = {};" in feature and feature.index("if (!CopyBackOutput(outputCopy, canDeliver))") <
         feature.index("currentSourceNr = { sourceNrResult"),
@@ -140,4 +140,23 @@ require("GameRouting::ResolveNrPlacement(" in backend and "DlssNrGenshinPresentP
         "DlssNrFinishedPicture.ReadObserved()" in backend and
         "SelectedPlacement() == GameRouting::NrPlacement::SourceOutput" in backend,
         "source-output placement resolves distinct explicit and auto INI values")
+require("_hdr.AllowsNr() && !DlssNr::UsesSourceOutput()" in present and
+        present.index("_WaitForInteropCopyOnPresentQueue()") <
+        present.index("const bool allowNrFrame = _hdr.AllowsNr();") <
+        present.index("DlssNr::ApplyToFinishedPictureDx11Bridge") and
+        "if ((!allowNrFrame || !Config::Instance()->DlssNrFinishedPicture" in late and
+        "observe ? &source : nullptr, allowNrFrame" in late,
+        "a native HDR frame cannot enter optical or finished-picture NR on a hotkey transition")
+require("bridgeOutcome.Written() && bridgeOutcome.nativeHdrWrite" in present and
+        "Runtime().ReportNrWrite(written)" in present and
+        "screenChoice.MatchesNativeHdr(declaredScreen)" in late,
+        "only ordered native HDR writes reach the menu, never provider readiness")
+require(late.index("if (FAILED(queue->Signal(slot.fence.Get(), slot.done)))") <
+        late.index("const bool ran = slot.residualOnly ? appliedResidual") <
+        late.index("Late::finishedPictureOutcome.nativeHdrWrite =") and
+        "g_nr.successfulDispatches > before, pq, pqOutputWritten" in late,
+        "HDR write report follows final PQ copyback and actual queue submission")
+require(present.index("_fgSwapChain->Present") < present.index("_PublishHdr(true)") and
+        "const bool rawCopyUnchanged = native::nrfilter::FinalCopyReceiptValid" in present,
+        "the next owner is published after FG and the original copy receipt remains authoritative")
 print(f"Direct DLSS scene wiring: {checks} checks passed (static only)")

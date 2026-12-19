@@ -1696,7 +1696,8 @@ static void ApplyToFinishedPictureInternal(IDXGISwapChain* swapchain, ID3D12Comm
                                           ID3D12CommandQueue* orderedProducerQueue = nullptr,
                                           IDXGISwapChain* unmodifiedCopySource = nullptr,
                                           const GuideSourceMetadata::Ptr& selectedSource = nullptr,
-                                          DlssNrCurrentOutput::BridgeSourceObservation* observation = nullptr)
+                                          DlssNrCurrentOutput::BridgeSourceObservation* observation = nullptr,
+                                          bool allowNrFrame = true)
 {
     const auto endpointMicroseconds = ZzzFinishedResidual::TickMicroseconds();
     if (observation) observation->endpointUs = endpointMicroseconds;
@@ -1779,7 +1780,9 @@ static void ApplyToFinishedPictureInternal(IDXGISwapChain* swapchain, ID3D12Comm
         return; // failed submission resources stay pinned
     }
     const bool diagnosticOnly=dx11Bridge && GuideCapture::Wanted(GuideCapture::Stream::Source) && !Config::Instance()->DlssNrEnabled.ObservedValue();
-    if ((!Config::Instance()->DlssNrFinishedPicture.value_or_default() ||
+    // Retain the ordinary source epoch, cancellation and completion checks on
+    // a hotkey transition. Never process the previous owner's image twice.
+    if ((!allowNrFrame || !Config::Instance()->DlssNrFinishedPicture.value_or_default() ||
         !Config::Instance()->DlssNrEnabled.ObservedValue()) && !diagnosticOnly)
     {
         Late::finishedPictureOutcome.reason=FinishedPictureReason::Disabled;
@@ -1847,9 +1850,10 @@ static void ApplyToFinishedPictureInternal(IDXGISwapChain* swapchain, ID3D12Comm
     // [DlssNr] ColourEncoding: Auto keeps the colour-space rule; a forced choice picks the path, which is what lets
     // an FP16 buffer that holds gamma values through as SDR (DlssNr_ColourEncoding.h).
     using DlssNrColourEncoding::Screen;
+    const auto declaredScreen = screenPq ? Screen::Pq : screenScrgb ? Screen::Scrgb : Screen::Sdr;
     const auto screenChoice = DlssNrColourEncoding::ResolveFinished(
         Config::Instance()->DlssNrColourEncoding.value_or_default(), screenPq || screenScrgb || screenSdr,
-        screenPq ? Screen::Pq : screenScrgb ? Screen::Scrgb : Screen::Sdr,
+        declaredScreen,
         desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT,
         desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
     DlssNr::ReportColourEncoding(screenChoice.choice, DiagFormatName(desc.Format), "finished picture");
@@ -2870,6 +2874,10 @@ static void ApplyToFinishedPictureInternal(IDXGISwapChain* swapchain, ID3D12Comm
     {
         Late::finishedPictureOutcome.result = FinishedPictureResult::WrittenOrdered;
         Late::finishedPictureOutcome.reason = FinishedPictureReason::None;
+        // This point follows the actual queue Signal and, for PQ, the final
+        // encode and copy. A forced SDR override on an HDR chain is not HDR.
+        Late::finishedPictureOutcome.nativeHdrWrite = dx11Bridge && !slot.residualOnly &&
+            screenChoice.MatchesNativeHdr(declaredScreen) && Config::Instance()->DlssNrApplyModel.value_or_default();
         if (unmodifiedCopySource) Late::finishedPictureOutcome.source = capturedBridgeSource;
     }
     else
@@ -2988,7 +2996,7 @@ void FinishedPictureDx11BridgeOutputHandoff(ID3D12CommandQueue* queue, ID3D12Gra
 
 FinishedPictureOutcome ApplyToFinishedPictureDx11Bridge(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue,
                                      ID3D12CommandQueue* orderedProducerQueue, IDXGISwapChain* unmodifiedCopySource,
-                                     GuideSourceMetadata::Ptr selectedSource)
+                                     GuideSourceMetadata::Ptr selectedSource, bool allowNrFrame)
 {
     // Return this exact invocation under the owning lock, including invalid,
     // disabled, no-input and uncertain paths. Never reuse a later generic result.
@@ -2998,7 +3006,7 @@ FinishedPictureOutcome ApplyToFinishedPictureDx11Bridge(IDXGISwapChain* swapchai
     const bool observe = genshin && capture.Mode101Requested() && Late::BridgeContinuationEnabled();
     DlssNrCurrentOutput::BridgeSourceObservation source;
     ApplyToFinishedPictureInternal(swapchain, queue, true, orderedProducerQueue, unmodifiedCopySource, selectedSource,
-                                   observe ? &source : nullptr);
+                                   observe ? &source : nullptr, allowNrFrame);
     if (observe)
     {
         source.ordinal = Late::bridgeSourceEpoch;

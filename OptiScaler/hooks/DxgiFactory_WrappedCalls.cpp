@@ -251,8 +251,6 @@ HRESULT DxgiFactoryWrappedCalls::CreateSwapChain(IDXGIFactory* realFactory, Wrap
                     }
 
                     DXGI_SWAP_CHAIN_DESC fgDesc = localDesc;
-                    auto hdr = SUCCEEDED(realScResult)
-                        ? f6hdr::Bridge::Prepare(dx12Device, fgDesc.BufferDesc.Format, fgDesc.BufferUsage) : nullptr;
                     HRESULT fgScResult = E_FAIL;
                     IDXGISwapChain* fgSwapChain = nullptr;
                     IDXGISwapChain4* fgSwapChain4 = nullptr;
@@ -298,7 +296,7 @@ HRESULT DxgiFactoryWrappedCalls::CreateSwapChain(IDXGIFactory* realFactory, Wrap
 
                         *ppSwapChain = new Dx11wDx12SC(realDx11SwapChain, fgSwapChain4, device, localDesc.OutputWindow,
                                                        localDesc.Flags,
-                                                       fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags, std::move(hdr));
+                                                       fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags);
                         State::Instance().currentSwapchain = *ppSwapChain;
                         State::Instance().currentWrappedSwapchain = *ppSwapChain;
 
@@ -626,8 +624,6 @@ HRESULT DxgiFactoryWrappedCalls::CreateSwapChainForHwnd(IDXGIFactory2* realFacto
                     }
 
                     DXGI_SWAP_CHAIN_DESC1 fgDesc = localDesc;
-                    auto hdr = SUCCEEDED(realScResult)
-                        ? f6hdr::Bridge::Prepare(dx12Device, fgDesc.Format, fgDesc.BufferUsage) : nullptr;
                     HRESULT fgScResult = E_FAIL;
                     IDXGISwapChain1* fgSwapChain1 = nullptr;
                     IDXGISwapChain4* fgSwapChain4 = nullptr;
@@ -678,7 +674,7 @@ HRESULT DxgiFactoryWrappedCalls::CreateSwapChainForHwnd(IDXGIFactory2* realFacto
 
                         *ppSwapChain = (IDXGISwapChain1*) new Dx11wDx12SC(realDx11SwapChain1, fgSwapChain4, device,
                                                                           hWnd, localDesc.Flags,
-                                                                          fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags, std::move(hdr));
+                                                                          fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags);
                         State::Instance().currentSwapchain = *ppSwapChain;
                         State::Instance().currentWrappedSwapchain = *ppSwapChain;
 

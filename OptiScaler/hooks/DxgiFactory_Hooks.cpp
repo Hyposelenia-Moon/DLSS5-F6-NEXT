@@ -620,8 +620,6 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
 
                     LOG_INFO("F6 interop hidden-dx11-create returned: hr={:X} chain={:X}", (unsigned)realScResult, (size_t)realDx11SwapChain);
                     DXGI_SWAP_CHAIN_DESC fgDesc = localDesc;
-                    auto hdr = SUCCEEDED(realScResult)
-                        ? f6hdr::Bridge::Prepare(dx12Device, fgDesc.BufferDesc.Format, fgDesc.BufferUsage) : nullptr;
                     HRESULT fgScResult = E_FAIL;
                     IDXGISwapChain* fgSwapChain = nullptr;
                     IDXGISwapChain4* fgSwapChain4 = nullptr;
@@ -669,7 +667,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
 
                         *ppSwapChain = new Dx11wDx12SC(realDx11SwapChain, fgSwapChain4, device, localDesc.OutputWindow,
                                                        localDesc.Flags,
-                                                       fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags, std::move(hdr));
+                                                       fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags);
 
                         State::Instance().currentSwapchain = *ppSwapChain;
                         State::Instance().currentWrappedSwapchain = *ppSwapChain;
@@ -1018,8 +1016,6 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
 
                     LOG_INFO("F6 interop hidden-dx11-create returned: hr={:X} chain={:X}", (unsigned)realScResult, (size_t)realDx11SwapChain1);
                     DXGI_SWAP_CHAIN_DESC1 fgDesc = localDesc;
-                    auto hdr = SUCCEEDED(realScResult)
-                        ? f6hdr::Bridge::Prepare(dx12Device, fgDesc.Format, fgDesc.BufferUsage) : nullptr;
                     HRESULT fgScResult = E_FAIL;
                     IDXGISwapChain1* fgSwapChain1 = nullptr;
                     IDXGISwapChain4* fgSwapChain4 = nullptr;
@@ -1074,7 +1070,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
 
                         *ppSwapChain = (IDXGISwapChain1*) new Dx11wDx12SC(realDx11SwapChain1, fgSwapChain4, device,
                                                                           hWnd, localDesc.Flags,
-                                                                          fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags, std::move(hdr));
+                                                                          fgSwapChainIsRealFG && sourceFrameLatencyOwner, applicationFlags);
 
                         State::Instance().currentSwapchain = *ppSwapChain;
                         State::Instance().currentWrappedSwapchain = *ppSwapChain;

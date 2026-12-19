@@ -3,6 +3,7 @@
 #include <inputs/taa/TaaInputDx11.h>
 #include <inputs/taa/TaaPassDx11.h>
 #include <ui_mask/DrawUiMask.h>
+#include <with_dx12/RenoNative.h>
 
 #include <native/OpticalFgNrPolicy.h>
 #if defined(_MSC_VER)
@@ -585,7 +586,10 @@ bool PhysicalRaster(ID3D11DeviceContext* context,const DrawObservationDx11::Draw
         if (draw.count && draw.instances) ObserveDlssgDraw(caller);
         if(g_core.Active()){++rasterDiagnostics.depth;if(mi)++rasterDiagnostics.miDepth;}
     }
-    original();
+    {
+        f6hdr::native::Scope replacement(context,f6hdr::native::Stage::Raster,external && !taaPass.Capturing());
+        original();
+    }
     textures.Restore();
     if(returned)returned->Returned();
     // Completion describes the authentic API return, independently of MI
@@ -659,7 +663,11 @@ void STDMETHODCALLTYPE hkDrawAuto(ID3D11DeviceContext* c)
     mi::textures::DrawScope textures(c,o_TextureResources.Forward,Watched(c)&&!taaPass.Capturing()&&!consumer.Active());
     if (Watched(c)) native::lowlatency::OnFirstSourceDraw(o_DrawAuto.OriginalCallerAddress(), g_contextDevice, g_contextRealDevice);
     if (Watched(c)) ObserveDlssgDraw(o_DrawAuto.OriginalCallerAddress());
-    o_DrawAuto(c); textures.Restore(); observed.Returned(); consumer.Returned(); taaPass.Returned();
+    {
+        f6hdr::native::Scope replacement(c,f6hdr::native::Stage::Raster,!TrackingInternal() && !taaPass.Capturing());
+        o_DrawAuto(c);
+    }
+    textures.Restore(); observed.Returned(); consumer.Returned(); taaPass.Returned();
     if (gimi::runtime::Enabled() && !TrackingInternal()) gimi::runtime::StreamOutputUnknownDraw(c,"DrawAuto");
 }
 void STDMETHODCALLTYPE hkDrawIndexedInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buffer* args, UINT offset)
@@ -672,7 +680,11 @@ void STDMETHODCALLTYPE hkDrawIndexedInstancedIndirect(ID3D11DeviceContext* c, ID
     if (args && Watched(c)) native::lowlatency::OnFirstSourceDraw(o_DrawIndexedInstancedIndirect.OriginalCallerAddress(),
                                                                  g_contextDevice, g_contextRealDevice);
     if (args && Watched(c)) ObserveDlssgDraw(o_DrawIndexedInstancedIndirect.OriginalCallerAddress());
-    o_DrawIndexedInstancedIndirect(c,args,offset); textures.Restore(); observed.Returned(); consumer.Returned(); taaPass.Returned();
+    {
+        f6hdr::native::Scope replacement(c,f6hdr::native::Stage::Raster,!TrackingInternal() && !taaPass.Capturing());
+        o_DrawIndexedInstancedIndirect(c,args,offset);
+    }
+    textures.Restore(); observed.Returned(); consumer.Returned(); taaPass.Returned();
     if (gimi::runtime::Enabled() && !TrackingInternal()) gimi::runtime::StreamOutputUnknownDraw(c,"DrawIndexedInstancedIndirect");
 }
 void STDMETHODCALLTYPE hkDrawInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buffer* args, UINT offset)
@@ -685,7 +697,11 @@ void STDMETHODCALLTYPE hkDrawInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buf
     if (args && Watched(c)) native::lowlatency::OnFirstSourceDraw(o_DrawInstancedIndirect.OriginalCallerAddress(),
                                                                  g_contextDevice, g_contextRealDevice);
     if (args && Watched(c)) ObserveDlssgDraw(o_DrawInstancedIndirect.OriginalCallerAddress());
-    o_DrawInstancedIndirect(c,args,offset); textures.Restore(); observed.Returned(); consumer.Returned(); taaPass.Returned();
+    {
+        f6hdr::native::Scope replacement(c,f6hdr::native::Stage::Raster,!TrackingInternal() && !taaPass.Capturing());
+        o_DrawInstancedIndirect(c,args,offset);
+    }
+    textures.Restore(); observed.Returned(); consumer.Returned(); taaPass.Returned();
     if (gimi::runtime::Enabled() && !TrackingInternal()) gimi::runtime::StreamOutputUnknownDraw(c,"DrawInstancedIndirect");
 }
 void STDMETHODCALLTYPE hkDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z)
@@ -698,6 +714,8 @@ void STDMETHODCALLTYPE hkDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
     if (!mi || taaPass.Capturing() || !gimi::runtime::TryDispatch(c,x,y,z,o_Dispatch.Forward))
     {
         if (mi) gimi::runtime::DispatchWrites(c);
+        f6hdr::native::Scope replacement(c,f6hdr::native::Stage::Compute,
+            !taaPass.Capturing() && !TrackingInternal(), x==8 && y==8 && z==8);
         o_Dispatch(c,x,y,z);
     }
     taaPass.Returned();
@@ -707,7 +725,11 @@ void STDMETHODCALLTYPE hkDepthDispatchIndirect(ID3D11DeviceContext* c, ID3D11Buf
     if (DrawObservationDx11::NeedsDraw() && !TrackingInternal()) DrawObservationDx11::NonDrawWrite(c);
     if(!taaPass.Capturing()&&!TrackingInternal())taa::ConsumerDispatch(c);
     if (gimi::runtime::Enabled() && !TrackingInternal()) gimi::runtime::DispatchWrites(c);
-    o_DepthDispatchIndirect(c,args,offset);taaPass.Returned();
+    {
+        f6hdr::native::Scope replacement(c,f6hdr::native::Stage::Compute,!taaPass.Capturing() && !TrackingInternal());
+        o_DepthDispatchIndirect(c,args,offset);
+    }
+    taaPass.Returned();
 }
 
 void NoteWrite(ID3D11DeviceContext* c,ID3D11Resource* resource,bool invalidateConstants=true) {
@@ -1047,7 +1069,7 @@ static void InstallDrawHooks(ID3D11Device* device, bool dlssgSource)
 {
     const bool mods=gimi::runtime::CaptureEnabled();
     const bool sourceLatency = dlssgSource || native::lowlatency::WantsSourceFirstSubmit();
-    if(!device || (!mods && !taa::NeedsHooks() && !DrawObservationDx11::NeedsDraw() &&
+    if(!device || (!mods && !f6hdr::native::IsTarget() && !taa::NeedsHooks() && !DrawObservationDx11::NeedsDraw() &&
         !DrawUiMask::Enabled() && !sourceLatency &&
         !Config::Instance()->DlssNrNativeDepthFinder.value_or_default()))return;
     if(g_installing.test_and_set(std::memory_order_acquire))return;

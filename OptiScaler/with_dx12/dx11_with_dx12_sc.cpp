@@ -7,9 +7,8 @@
 #include <native/NrConsumerFilter.h>
 #include <integration/HoYoShade.h>
 #include "dx11_with_dx12_sc.h"
-#include <SimpleIni.h>
-#include <fstream>
 #include <with_dx12/F6HdrRuntime.h>
+#include <with_dx12/RenoNative.h>
 #include <runtime/GameIdentity.h>
 #include <runtime/PipelineTiming.h>
 #include <runtime/DeferredDestroy.h>
@@ -70,105 +69,66 @@ extern "C" __declspec(dllexport) void WINAPI F6_Test_SetNrEnabled(BOOL enabled)
 
 static int scCount = 0;
 
-namespace f6hdr
+void Dx11wDx12SC::_PublishHdr(bool nextFrame)
 {
-static bool CompatibleRoute()
-{
-    const auto& cfg = *Config::Instance();
-    const auto fgOutput = State::Instance().activeFgOutput;
-    // The DLSSG path is the F6 chain with dlssg_for_sm86: the mod keeps
-    // DLSSG as the host output and runs its own XeSS-FG model. Do not force
-    // OptiScaler's XeFG (which is limited to the SDK's 2x interpolation).
-    return (fgOutput == FGOutput::XeFG || fgOutput == FGOutput::DLSSG) &&
-           State::Instance().activeFgInput == FGInput::Upscaler &&
-           Runtime().Enabled() &&
-           !cfg.DlssNrEnabled.value_or_default() &&
-           !cfg.DlssNrNativeMotion.value_or_default() &&
-           !cfg.ForceHDR.value_or_default() && !cfg.SkipColorSpace.value_or_default() &&
-           cfg.DlssNrColourEncoding.value_or_default() == 0 &&
-           !GetModuleHandleW(L"renodx-genshin.addon64");
-}
+    if (!_hdr.attached) return;
 
-std::unique_ptr<Bridge> Bridge::Prepare(ID3D12Device* device, DXGI_FORMAT& format, DXGI_USAGE& usage)
-{
-    if (!device || !GameRouting::IsGenshinExecutable(Util::ExePath().native())) return {};
-    const auto dir = Util::DllPath().parent_path();
-    auto& runtime = Runtime();
-    runtime.Load(dir);
-    auto live = runtime.Snapshot();
-    // NR HDR is the primary pipeline: an enabled NR always closes the F6
-    // internal HDR and persists that choice for the next launch.
-    if (live.enabled && Config::Instance()->DlssNrEnabled.value_or_default()) {
-        runtime.DisableForNr();
-        runtime.Save();
-        LOG_INFO("F6 HDR disabled because NR is enabled; using NR HDR");
-        live = runtime.Snapshot();
-    }
-    if (!live.enabled) return {};
-    if (!live.valid || !SdrInput(format) || !CompatibleRoute()) {
-        LOG_WARN("F6 HDR bypass: valid={} source={} fg={} input={} sourceOutput={} nr={} NRencoding={} addon={}",
-                 live.valid, UINT(format),
-                 State::Instance().activeFgOutput == FGOutput::DLSSG ? "DLSSG" :
-                 State::Instance().activeFgOutput == FGOutput::XeFG ? "XeFG" : "other",
-                 State::Instance().activeFgInput == FGInput::Upscaler ? "Upscaler" : "other",
-                 DlssNr::UsesSourceOutput(), Config::Instance()->DlssNrEnabled.value_or_default(),
-                 Config::Instance()->DlssNrColourEncoding.value_or_default(),
-                 GetModuleHandleW(L"renodx-genshin.addon64") != nullptr);
-        return {};
-    }
-    Settings settings = live.settings;
-    Lut lut;
-    if (settings.lutStrength > 0) {
-        std::ifstream file(dir / L"F6-HDR.cube");
-        if (file && !ReadCube(file, lut))
-            LOG_WARN("F6 HDR: rejected F6-HDR.cube, continuing without output LUT");
-    }
-    auto bridge = std::make_unique<Bridge>();
-    bridge->settings = settings;
-    if (!bridge->pass.Init(device, UINT(bridge->masks.size()), &lut)) {
-        LOG_WARN("F6 HDR bypass: D3D12 pipeline initialization failed, retaining source format");
-        return {};
-    }
-    LOG_INFO("F6 HDR prepared: input={} presenter=R10 fg={} peak={} game={} LUT={} maskRules={}",
-             UINT(format),
-             State::Instance().activeFgOutput == FGOutput::DLSSG ? "DLSSG" :
-             State::Instance().activeFgOutput == FGOutput::XeFG ? "XeFG" : "other",
-             settings.peakNits, settings.gameNits, lut.size, DrawUiMask::Enabled());
-    // Commit only after constructing the fallback and HDR draw paths.
-    format = Output;
-    usage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    runtime.MarkBridgeReady(true);
-    return bridge;
-}
-
-void Bridge::Refresh(IDXGISwapChain3* chain, bool force)
-{
+    // Owner changes and slider edits are frame transactions. Only the
+    // relatively expensive OS desktop discovery is rate limited.
     const auto now = GetTickCount64();
-    if (!force && now < nextCheck) return;
-    nextCheck = now + 2000;
-    const bool desktop = HdrDesktop(chain);
-    const bool wanted = desktop && CompatibleRoute();
-    if (!force && wanted == pq) {
-        Runtime().SetOutputPq(pq);
-        return;
-    }
-    const auto old = pq;
-    pq = SelectOutput(chain, wanted, pq);
-    Runtime().SetOutputPq(pq);
-    if (force || old != pq) {
-        if (!PublishTransfer(chain, pq))
-            LOG_WARN("F6 HDR: presenter refused the HDR composition marker");
+    const bool inspect = !nextFrame || now >= _hdr.nextCheck;
+    if (inspect) {
+        _hdr.nextCheck = now + 2000;
+        _hdr.Observe(_real, _fgSwapChain);
+        _hdr.desktop = f6hdr::HdrDesktop(_fgSwapChain);
+        _hdr.ObserveAddon();
+
         auto& output = State::Instance().outputColorSpace;
         output = {};
-        output.dxgiColorSpace = pq ? Pq : Sdr;
-        output.transfer = pq ? ColorTransfer::PQ : ColorTransfer::SRGB;
-        output.primaries = pq ? ColorPrimaries::Rec2020 : ColorPrimaries::Rec709;
-        output.valid = true;
-        LOG_INFO("F6 HDR output: desktopHDR={} requested={} transfer={} peak={} game={}",
-                 desktop, wanted, pq ? "PQ/BT.2020" : "SDR/BT.709", settings.peakNits, settings.gameNits);
+        if (_hdr.signal != f6hdr::Signal::Other) {
+            const bool pq = _hdr.signal == f6hdr::Signal::Pq2020;
+            const bool linear = _hdr.signal == f6hdr::Signal::ScRgb;
+            output.dxgiColorSpace = pq ? f6hdr::Pq : linear ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : f6hdr::Sdr;
+            output.transfer = pq ? ColorTransfer::PQ : linear ? ColorTransfer::Linear : ColorTransfer::SRGB;
+            output.primaries = pq ? ColorPrimaries::Rec2020 : ColorPrimaries::Rec709;
+            output.valid = true;
+        }
+        f6hdr::Runtime().SetOutputPq(_hdr.NativePq(), _hdr.NativeScRgb());
     }
+
+    const auto& cfg = *Config::Instance();
+    const bool nr = cfg.DlssNrEnabled.ObservedValue();
+    auto& runtime = f6hdr::Runtime();
+    runtime.SyncNr(nr);
+    const bool addon = f6hdr::AddonConflict();
+    const bool conflictChanged = _hdr.externalAddon != addon;
+    _hdr.externalAddon = addon;
+    if (conflictChanged || !nextFrame)
+        runtime.ReportAddonConflict(addon);
+    const bool canEnhance = _hdr.NativePq() && !_hdr.externalAddon &&
+        State::Instance().activeFgOutput == FGOutput::DLSSG &&
+        State::Instance().activeFgInput == FGInput::Upscaler &&
+        !State::Instance().externalFrameGeneration && !cfg.DlssNrNativeMotion.value_or_default();
+    const bool active = f6hdr::native::Publish(_dx11Device, canEnhance, nr, nextFrame);
+    _hdr.frame.Publish(nextFrame, active, addon);
+    if (!nextFrame || nr != _hdr.nr || active != _hdr.active || conflictChanged || inspect) {
+        const auto live = runtime.Snapshot();
+        const bool manual = live.manualOff;
+        if (!nextFrame || nr != _hdr.nr || active != _hdr.active || conflictChanged || manual != _hdr.manualOff) {
+            const char* signal = _hdr.signal == f6hdr::Signal::Pq2020 ? "PQ/BT.2020" :
+                                 _hdr.signal == f6hdr::Signal::ScRgb ? "scRGB" :
+                                 _hdr.signal == f6hdr::Signal::Sdr ? "SDR" : "unknown";
+            const char* owner = addon ? "external addon conflict" : nr ? "NR" :
+                                active ? "RenoDX HDR" : "game passthrough";
+            LOG_INFO("F6 HDR native requestedOwner={} transfer={} source={} presenter={} desktopHDR={} nr={} manualOff={} addon={} eligible={}",
+                     owner, signal, UINT(_hdr.sourceFormat), UINT(_hdr.presenterFormat), _hdr.desktop, nr,
+                     manual, _hdr.externalAddon, canEnhance);
+        }
+        _hdr.manualOff = manual;
+    }
+    _hdr.active = active;
+    _hdr.nr = nr;
 }
-} // namespace f6hdr
 
 namespace
 {
@@ -370,11 +330,10 @@ void Dx11wDx12SC::_CopyGameHudlessDx12(UINT slot,ID3D12GraphicsCommandList* list
 }
 
 Dx11wDx12SC::Dx11wDx12SC(IDXGISwapChain* real, IDXGISwapChain4* fgSC, ID3D11Device* pDevice, HWND hWnd, UINT flags,
-                         bool sourceFrameLatencyOwner, std::optional<UINT> applicationFlags,
-                         std::unique_ptr<f6hdr::Bridge> hdr)
+                         bool sourceFrameLatencyOwner, std::optional<UINT> applicationFlags)
     : SwapchainHookBoundary(OperationsFor<Dx11wDx12SC>()),
       _sourceFrameLatencyOwner(sourceFrameLatencyOwner && real != nullptr && fgSC != nullptr),
-      _real(real), _fgSwapChain(fgSC), _hdr(std::move(hdr)), _refcount(1),
+      _real(real), _fgSwapChain(fgSC), _refcount(1),
       _dx11Device(pDevice), _handle(hWnd)
 {
 #ifdef F6_HOSTED_NEO
@@ -436,7 +395,7 @@ Dx11wDx12SC::Dx11wDx12SC(IDXGISwapChain* real, IDXGISwapChain4* fgSC, ID3D11Devi
     {
         _dx12Device = WithDx12::GetD3D12Device();
         _dx12CommandQueue = WithDx12::GetD3D12CommandQueue();
-        }
+    }
     else
     {
         LOG_ERROR("failed to resolve D3D12 device/queue");
@@ -446,13 +405,24 @@ Dx11wDx12SC::Dx11wDx12SC(IDXGISwapChain* real, IDXGISwapChain4* fgSC, ID3D11Devi
 
     _RefreshCachedSwapchainDesc();
     _RefreshFrameLatencyFlags();
-    if (_hdr) _hdr->Refresh(_fgSwapChain, true);
+    if (_real && _fgSwapChain && _dx11Device && GameRouting::IsGenshinExecutable(Util::ExePath().native()) &&
+        State::Instance().activeFgOutput == FGOutput::DLSSG &&
+        State::Instance().activeFgInput == FGInput::Upscaler && !State::Instance().externalFrameGeneration) {
+        _hdr.attached = true;
+        f6hdr::Runtime().Load(Util::DllPath().parent_path());
+        f6hdr::Runtime().MarkBridgeReady(true);
+        _PublishHdr(false);
+    }
     LOG_INFO("Dx11wDx12SC {} created, real: {:X}, fg: {:X}, dx11: {:X}, dx12: {:X}, queue: {:X}", _id, (UINT64) _real,
              (UINT64) _fgSwapChain, (UINT64) _dx11Device, (UINT64) _dx12Device, (UINT64) _dx12CommandQueue);
 }
 
 Dx11wDx12SC::~Dx11wDx12SC()
 {
+    if (_hdr.attached) {
+        f6hdr::native::Detach(_dx11Device);
+        f6hdr::Runtime().MarkBridgeReady(false);
+    }
     HoYoShade::ForgetBridgeSource(this);
 
         DlssNrFgTrace::EndBridge();
@@ -602,12 +572,8 @@ ULONG STDMETHODCALLTYPE Dx11wDx12SC::Release()
 
         FGHooks::ClearDx12InteropPresentSC(_fgSwapChain);
 
-        if (State::Instance().currentFGSwapchain == _fgSwapChain)
-        {
-            if (_hdr) {
-                _fgSwapChain->SetPrivateData(f6hdr::BridgeKey, 0, nullptr);
-                State::Instance().outputColorSpace = {};
-            }
+        if (State::Instance().currentFGSwapchain == _fgSwapChain) {
+            if (_hdr.attached) State::Instance().outputColorSpace = {};
             State::Instance().currentFGSwapchain = nullptr;
         }
 
@@ -670,6 +636,10 @@ HRESULT Dx11wDx12SC::PresentImpl(UINT SyncInterval, UINT Flags, bool present1)
     if (!operation) return DXGI_ERROR_WAS_STILL_DRAWING;
     gimi::runtime::NativePresentScope modPresent;
     const auto result = PresentFrame(SyncInterval, Flags, present1, modPresent);
+    if (_hdr.attached && FAILED(result) && !(Flags & DXGI_PRESENT_TEST)) {
+        _hdr.nrWritten.reset();
+        f6hdr::Runtime().ReportNrWrite(false);
+    }
     // Every actual source return pairs once, including a failed HRESULT.
     // An exception instead cancels the scope; hidden/FG calls never own it.
     modPresent.Returned(this, SyncInterval, Flags, present1, result);
@@ -768,10 +738,6 @@ HRESULT Dx11wDx12SC::PresentFrame(UINT SyncInterval, UINT Flags, bool present1,
     if (!_InitInteropObjects())
         return DXGI_ERROR_DEVICE_REMOVED;
 
-    if (_hdr) {
-        _hdr->settings = f6hdr::Runtime().SettingsCopy();
-        _hdr->Refresh(_fgSwapChain, false);
-    }
     auto dx11Index = _GetDx11BackBufferIndexForPresent();
 
     if (!_RequestSharedBackBuffer(dx11Index))
@@ -793,7 +759,6 @@ HRESULT Dx11wDx12SC::PresentFrame(UINT SyncInterval, UINT Flags, bool present1,
     ComPtr<ID3D12Resource> copiedColour;
     if (!_CopyDx11SharedToDx12FGBackBuffer(dx11Index, copyAdmission,copiedColour.GetAddressOf()))
         return DXGI_ERROR_DEVICE_REMOVED;
-    if (_hdr) _hdr->pass.Submitted();
     const auto copiedValue=_lastInteropCopyFenceValue;
 #if defined(F6_PRESENTATION_PROBE)
     if (presentationProbe) {
@@ -809,14 +774,14 @@ HRESULT Dx11wDx12SC::PresentFrame(UINT SyncInterval, UINT Flags, bool present1,
     // exists, so it is also where the D3D11 depth finder's own frame close has to happen (NativeMotionDx11::
     // OnFGPresent does that), same placement rule Story F used on the D3D12 side.
     framegen::star_rail_menu::BeginSource(starRailF5DsTransport && taa::OwnsInput());
-    if (!_hdr && !DlssNr::UsesSourceOutput())
+    if (_hdr.AllowsNr() && !DlssNr::UsesSourceOutput())
     {
         native::nrfilter::OpticalInputScope inputSource(_real, _dx11Device);
         _ApplyNativeInputToFGBackBuffer();
     }
     else
     {
-        // Source NR bypasses the optical adapter. Its native DX11 owner
+        // Source NR and RenoDX bypass the optical adapter. Their native DX11 owner
         // still closes observations and prepares late-enabled MOD hooks once.
         GenericDepthDx11::OnPresent(_real);
     }
@@ -835,11 +800,10 @@ HRESULT Dx11wDx12SC::PresentFrame(UINT SyncInterval, UINT Flags, bool present1,
 
     auto* nrPresentQueue = _interopPresentQueue ? _interopPresentQueue.Get() : _dx12CommandQueue;
     CallerCpuTrace::Scope nrPresentCpu(CallerCpuTrace::Op::NrPresent, this, reinterpret_cast<uint64_t>(_handle), State::Instance().frameCount);
-    const bool rawCopyUnchanged = !_hdr && native::nrfilter::FinalCopyReceiptValid(copiedValue, _lastInteropCopyFenceValue);
+    const bool rawCopyUnchanged = native::nrfilter::FinalCopyReceiptValid(copiedValue, _lastInteropCopyFenceValue);
+    // Recheck after the queue handoff in case an external addon just loaded.
+    const bool allowNrFrame = _hdr.AllowsNr();
     const auto bridgeOutcome = [&] {
-        // Source-output NR ran at SR. A live NR placement switch cannot
-        // make a converted R10 buffer a raw copy or authorize another pass.
-        if (_hdr && !DlssNr::UsesSourceOutput()) return DlssNr::FinishedPictureOutcome{};
         // Generic interop copies this exact _real buffer/index.
         // End the borrowed source scope before any later natural/FG Present.
         auto* guideProducer = WithDx12::GetD3D12CommandQueue();
@@ -847,8 +811,19 @@ HRESULT Dx11wDx12SC::PresentFrame(UINT SyncInterval, UINT Flags, bool present1,
             _fgSwapChain, guideProducer, nrPresentQueue, State::Instance().frameCount,
             _dx12CommandQueue, _copyFence, copiedValue, copiedColour.Get());
         return DlssNr::ApplyToFinishedPictureDx11Bridge(_fgSwapChain, nrPresentQueue, guideProducer,
-            rawCopyUnchanged ? _real : nullptr, colourSource ? colourSource->SourceMetadata() : GuideSourceMetadata::Ptr{});
+            rawCopyUnchanged ? _real : nullptr, colourSource ? colourSource->SourceMetadata() : GuideSourceMetadata::Ptr{},
+            allowNrFrame);
     }();
+    if (_hdr.attached && _hdr.nr) {
+        const bool written = allowNrFrame && bridgeOutcome.Written() && bridgeOutcome.nativeHdrWrite;
+        f6hdr::Runtime().ReportNrWrite(written);
+        if (_hdr.nrWritten != written) {
+            LOG_INFO("F6 HDR native FinishedPicture orderedWrite={} hdrWrite={} reason={} allowed={} serial={} fence={}",
+                     bridgeOutcome.Written(), written, unsigned(bridgeOutcome.reason), allowNrFrame,
+                     bridgeOutcome.submissionSerial, bridgeOutcome.fenceValue);
+            _hdr.nrWritten = written;
+        }
+    } else _hdr.nrWritten.reset();
     if (bridgeOutcome.result == DlssNr::FinishedPictureResult::FailedUncertain ||
         HoYoShade::ColorConsumers(_fgSwapChain) != HoYoShade::ConsumerAccess::Safe) return E_FAIL;
 #if defined(F6_PRESENTATION_PROBE)
@@ -960,6 +935,7 @@ HRESULT Dx11wDx12SC::PresentFrame(UINT SyncInterval, UINT Flags, bool present1,
 
     if (SUCCEEDED(result))
     {
+        _PublishHdr(true);
         _AdvanceFakeBackBufferIndex();
         DeferredDestroy::Collect();
     }
@@ -1010,22 +986,6 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::GetDesc(DXGI_SWAP_CHAIN_DESC* pDesc)
     return result;
 }
 
-void Dx11wDx12SC::_RefreshHdrAfterResize(DXGI_FORMAT format)
-{
-    if (!_hdr) return;
-    _hdr->pass.InvalidateViews();
-    if (format != DXGI_FORMAT_UNKNOWN && !f6hdr::SdrInput(format)) {
-        // The game now owns its own encoding and may declare it normally.
-        f6hdr::SelectOutput(_fgSwapChain, false, _hdr->pq);
-        _fgSwapChain->SetPrivateData(f6hdr::BridgeKey, 0, nullptr);
-        State::Instance().outputColorSpace = {};
-        _hdr.reset();
-        f6hdr::Runtime().MarkBridgeReady(false);
-        return;
-    }
-    _hdr->Refresh(_fgSwapChain, true);
-}
-
 HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookResizeBuffers(UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat,
                                                      UINT SwapChainFlags)
 {
@@ -1033,7 +993,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookResizeBuffers(UINT BufferCount, UINT 
     if (!operation) return DXGI_ERROR_WAS_STILL_DRAWING;
     if (const auto failure = _copyDeviceFailure.load(std::memory_order_acquire); FAILED(failure))
         return failure;
-    if (_hdr && !f6hdr::ResolveExtent(_handle, Width, Height)) return DXGI_ERROR_WAS_STILL_DRAWING;
+    if (_hdr.attached && !f6hdr::ResolveExtent(_handle, Width, Height)) return DXGI_ERROR_WAS_STILL_DRAWING;
     HoYoShade::BridgeSourceResize sourceResize(this);
     if (!ModuleLifetime::CleanupAllowed()) return DXGI_ERROR_WAS_STILL_DRAWING;
     if ((_sourceCopyUncertain.load(std::memory_order_acquire) || native::nrfilter::HasUncertainCopy(_nrCopyAllocatorFenceValues))) return DXGI_ERROR_WAS_STILL_DRAWING;
@@ -1053,8 +1013,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookResizeBuffers(UINT BufferCount, UINT 
     auto lifecycleExecution = lifecycleOwner != nullptr ? lifecycleOwner->GuardExecution(FGExecutionScope::Lifecycle) : FGExecutionGuard {};
     Dx11InteropSwapchain::ResizeArgs fgArgs {};
     bool unchanged = false;
-    const auto planResult = PreparePresenterResize(_fgSwapChain, BufferCount, Width, Height,
-                                                    _hdr ? _hdr->ResizeFormat(NewFormat) : NewFormat,
+    const auto planResult = PreparePresenterResize(_fgSwapChain, BufferCount, Width, Height, NewFormat,
                                                     SwapChainFlags, fgArgs, unchanged);
     if (FAILED(planResult)) return planResult;
     const bool skipFgResize = _fgResizeStatus.CanSkipResize() && unchanged;
@@ -1126,7 +1085,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookResizeBuffers(UINT BufferCount, UINT 
 
     _RefreshFrameLatencyFlags();
     _fgResizeStatus.Complete(realResult, fgResult, !skipFgResize && _fgSwapChain != nullptr);
-    if (SUCCEEDED(realResult) && SUCCEEDED(fgResult)) _RefreshHdrAfterResize(NewFormat);
+    if (SUCCEEDED(realResult) && SUCCEEDED(fgResult)) _PublishHdr(false);
     if (SUCCEEDED(realResult) && FAILED(fgResult))
         LOG_ERROR("DX12 presenter resize failed: {:X}; interop Present blocked until successful resize. Hidden DX11 source is not a visible fallback",
                   (UINT) fgResult);
@@ -1334,11 +1293,6 @@ UINT STDMETHODCALLTYPE Dx11wDx12SC::GetCurrentBackBufferIndex(void)
 HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookCheckColorSpaceSupport(DXGI_COLOR_SPACE_TYPE ColorSpace,
                                                               UINT* pColorSpaceSupport)
 {
-    if (_hdr) {
-        if (!pColorSpaceSupport) return E_POINTER;
-        *pColorSpaceSupport = ColorSpace == f6hdr::Sdr ? DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT : 0;
-        return S_OK;
-    }
     if (_fgSwapChain != nullptr)
         return _fgSwapChain->CheckColorSpaceSupport(ColorSpace, pColorSpaceSupport);
 
@@ -1348,19 +1302,19 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookCheckColorSpaceSupport(DXGI_COLOR_SPA
 
 HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookSetColorSpace1(DXGI_COLOR_SPACE_TYPE ColorSpace)
 {
-    if (_hdr) {
-        if (ColorSpace != f6hdr::Sdr) return DXGI_ERROR_UNSUPPORTED;
-        const auto result = _real3 ? _real3->SetColorSpace1(ColorSpace) : DXGI_ERROR_DEVICE_REMOVED;
-        if (SUCCEEDED(result)) SwapchainColorSpace::Write(_real, ColorSpace);
-        return result;
-    }
     auto* presenter = _fgSwapChain != nullptr ? static_cast<IDXGISwapChain3*>(_fgSwapChain) : _real3;
     const auto result = presenter != nullptr ? presenter->SetColorSpace1(ColorSpace) : DXGI_ERROR_DEVICE_REMOVED;
     const auto error = GetLastError();
     // GetBuffer exposes _real's game-authored pixels. A successful declaration
     // through this wrapper therefore belongs to that source, even when only
     // the DX12 child is presented. Do not infer it from the child's metadata.
-    if (SUCCEEDED(result)) SwapchainColorSpace::Write(_real, ColorSpace);
+    if (SUCCEEDED(result)) {
+        SwapchainColorSpace::Write(_real, ColorSpace);
+        if (_hdr.attached) {
+            SwapchainColorSpace::Write(_fgSwapChain, ColorSpace);
+            _PublishHdr(false);
+        }
+    }
     SetLastError(error);
     return result;
 }
@@ -1374,7 +1328,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers1(UINT BufferCount, UINT Wid
     if (!operation) return DXGI_ERROR_WAS_STILL_DRAWING;
     if (const auto failure = _copyDeviceFailure.load(std::memory_order_acquire); FAILED(failure))
         return failure;
-    if (_hdr && !f6hdr::ResolveExtent(_handle, Width, Height)) return DXGI_ERROR_WAS_STILL_DRAWING;
+    if (_hdr.attached && !f6hdr::ResolveExtent(_handle, Width, Height)) return DXGI_ERROR_WAS_STILL_DRAWING;
     HoYoShade::BridgeSourceResize sourceResize(this);
     if (!ModuleLifetime::CleanupAllowed()) return DXGI_ERROR_WAS_STILL_DRAWING;
     if ((_sourceCopyUncertain.load(std::memory_order_acquire) || native::nrfilter::HasUncertainCopy(_nrCopyAllocatorFenceValues))) return DXGI_ERROR_WAS_STILL_DRAWING;
@@ -1396,8 +1350,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers1(UINT BufferCount, UINT Wid
     auto lifecycleExecution = lifecycleOwner != nullptr ? lifecycleOwner->GuardExecution(FGExecutionScope::Lifecycle) : FGExecutionGuard {};
     Dx11InteropSwapchain::ResizeArgs fgArgs {};
     bool unchanged = false;
-    const auto planResult = PreparePresenterResize(_fgSwapChain, BufferCount, Width, Height,
-                                                    _hdr ? _hdr->ResizeFormat(Format) : Format,
+    const auto planResult = PreparePresenterResize(_fgSwapChain, BufferCount, Width, Height, Format,
                                                     SwapChainFlags, fgArgs, unchanged);
     if (FAILED(planResult)) return planResult;
     const bool skipFgResize = _fgResizeStatus.CanSkipResize() && unchanged;
@@ -1471,7 +1424,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers1(UINT BufferCount, UINT Wid
 
     _RefreshFrameLatencyFlags();
     _fgResizeStatus.Complete(realResult, fgResult, !skipFgResize && _fgSwapChain != nullptr);
-    if (SUCCEEDED(realResult) && SUCCEEDED(fgResult)) _RefreshHdrAfterResize(Format);
+    if (SUCCEEDED(realResult) && SUCCEEDED(fgResult)) _PublishHdr(false);
     if (SUCCEEDED(realResult) && FAILED(fgResult))
         LOG_ERROR("DX12 presenter resize failed: {:X}; interop Present blocked until successful resize. Hidden DX11 source is not a visible fallback",
                   (UINT) fgResult);
@@ -1497,8 +1450,6 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers1(UINT BufferCount, UINT Wid
 
 HRESULT STDMETHODCALLTYPE Dx11wDx12SC::HookSetHDRMetaData(DXGI_HDR_METADATA_TYPE Type, UINT Size, void* pMetaData)
 {
-    if (_hdr)
-        return _real4 ? _real4->SetHDRMetaData(Type, Size, pMetaData) : DXGI_ERROR_UNSUPPORTED;
     if (_fgSwapChain != nullptr)
         return _fgSwapChain->SetHDRMetaData(Type, Size, pMetaData);
 
@@ -1801,12 +1752,6 @@ bool Dx11wDx12SC::_RequestSharedBackBuffer(UINT index)
     {
         D3D11_TEXTURE2D_DESC desc = {};
         sourceTexture->GetDesc(&desc);
-        if (_hdr) {
-            // Copy the encoded bytes verbatim, including sRGB game resources.
-            // A non-sRGB SRV prevents hardware decoding before our gamma stage.
-            desc.Format = f6hdr::RawFormat(desc.Format);
-            desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
-        }
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.CPUAccessFlags = 0;
         desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
@@ -1962,13 +1907,6 @@ bool Dx11wDx12SC::_CopyDx11BackBufferToShared(UINT index, CopySlotAdmission& adm
 
     D3D11_TEXTURE2D_DESC sourceDesc {};
     sourceTexture->GetDesc(&sourceDesc);
-    if (_hdr) {
-        auto& frame = _hdr->masks[admission.RecordingSlot()];
-        // HDR paper white is independent of where NR runs. The mask is sealed
-        // whenever HDR is on and DrawUiMask is available, including the
-        // DLSSG/sm86 route where NR is intentionally disabled.
-        frame = _hdr->pq ? DrawUiMask::SealForHdr(_dx11Context, sourceTexture, _dx12Device) : nullptr;
-    }
 
 
     if (sourceDesc.SampleDesc.Count > 1)
@@ -2218,32 +2156,19 @@ bool Dx11wDx12SC::_CopyDx11SharedToDx12FGBackBuffer(UINT dx11Index, CopySlotAdmi
         return ReportInteropCopyFailure("FgBackBufferGetBufferFailed", result);
     }
 
-    if (_hdr)
-    {
-        if (!_hdr->pass.Draw(_copyCommandLists[copySlot], copySlot, textureSlot, fgIndex,
-                             _openedDx11BackBuffers[textureSlot], fgBackBuffer.Get(), _hdr->settings,
-                             _hdr->pq, DrawUiMask::HdrMask(_hdr->masks[copySlot])))
-        {
-            _copyCommandLists[copySlot]->Close();
-            return ReportInteropCopyFailure("HdrResourceMismatch");
-        }
-    }
-    else
-    {
-        auto sourceBefore = _openedDx11BackBufferStates[textureSlot];
+    auto sourceBefore = _openedDx11BackBufferStates[textureSlot];
 
-        TransitionResource(_copyCommandLists[copySlot], _openedDx11BackBuffers[textureSlot], sourceBefore,
-                           D3D12_RESOURCE_STATE_COPY_SOURCE);
-        TransitionResource(_copyCommandLists[copySlot], fgBackBuffer.Get(), D3D12_RESOURCE_STATE_PRESENT,
-                           D3D12_RESOURCE_STATE_COPY_DEST);
+    TransitionResource(_copyCommandLists[copySlot], _openedDx11BackBuffers[textureSlot], sourceBefore,
+                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+    TransitionResource(_copyCommandLists[copySlot], fgBackBuffer.Get(), D3D12_RESOURCE_STATE_PRESENT,
+                       D3D12_RESOURCE_STATE_COPY_DEST);
 
-        _copyCommandLists[copySlot]->CopyResource(fgBackBuffer.Get(), _openedDx11BackBuffers[textureSlot]);
+    _copyCommandLists[copySlot]->CopyResource(fgBackBuffer.Get(), _openedDx11BackBuffers[textureSlot]);
 
-        TransitionResource(_copyCommandLists[copySlot], fgBackBuffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
-                           D3D12_RESOURCE_STATE_PRESENT);
-        TransitionResource(_copyCommandLists[copySlot], _openedDx11BackBuffers[textureSlot], D3D12_RESOURCE_STATE_COPY_SOURCE,
-                           sourceBefore);
-    }
+    TransitionResource(_copyCommandLists[copySlot], fgBackBuffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                       D3D12_RESOURCE_STATE_PRESENT);
+    TransitionResource(_copyCommandLists[copySlot], _openedDx11BackBuffers[textureSlot], D3D12_RESOURCE_STATE_COPY_SOURCE,
+                       sourceBefore);
 
     _openedDx11BackBufferStates[textureSlot] = D3D12_RESOURCE_STATE_COMMON;
 
@@ -2515,7 +2440,6 @@ void Dx11wDx12SC::_ReleaseInteropBackBuffers()
 {
     if ((_sourceCopyUncertain.load(std::memory_order_acquire) || native::nrfilter::HasUncertainCopy(_nrCopyAllocatorFenceValues))) return;
     _interopInitialized = false;
-    if (_hdr) _hdr->pass.InvalidateViews();
 
     for (auto& resource : _openedDx11BackBuffers)
         SafeRelease(resource);
@@ -2527,7 +2451,6 @@ void Dx11wDx12SC::_ReleaseInteropBackBuffers()
         SafeCloseHandle(handle);
 
     _openedDx11BackBufferStates.clear();
-    if (_hdr) _hdr->masks = {};
     _gameHudlessCopies.reset(); // reached only after the existing actual interop drain
     _openedDx11BackBuffers.clear();
     _sharedDx11BackBufferCopies.clear();

@@ -21,6 +21,7 @@
 
 #include <Config.h>
 #include <with_dx12/F6HdrRuntime.h>
+#include <bit>
 #include <upscalers/GameRoutePolicy.h>
 #include <State.h>
 #include <Util.h>
@@ -1275,16 +1276,16 @@ static void RenderEnableToggle(Config* config)
     if (MenuText::CheckboxInline("启用神经渲染", &enabled))
     {
         config->DlssNrEnabled = enabled;
-        if (enabled) {
-            const auto before = f6hdr::Runtime().Snapshot();
-            if (f6hdr::Runtime().DisableForNr()) {
-                ImGuiToast toast { ImGuiToastType::Warning, 6000 };
-                toast.setTitle(MenuText::Translate("F6 内置 HDR10").c_str());
-                toast.setContent("%s", MenuText::Translate(before.bridgeReady
-                    ? "NR 已开启，F6 内置 HDR 已关闭；保存并重启游戏后使用 NR HDR。"
-                    : "NR 已开启，F6 内置 HDR 已关闭。").c_str());
-                ImGui::InsertNotification(toast);
-            }
+        if (GameRouting::IsGenshinExecutable(Util::ExePath().native())) {
+            auto& runtime = f6hdr::Runtime();
+            if (!runtime.Loaded()) runtime.Load(Util::DllPath().parent_path());
+            runtime.SyncNr(enabled);
+            ImGuiToast toast { ImGuiToastType::Info, 2600 };
+            toast.setTitle("RenoDX HDR");
+            toast.setContent("%s", NextgenUi::English()
+                ? (enabled ? "NR selected. RenoDX HDR disabled." : "NR off. RenoDX HDR requested.")
+                : (enabled ? "NR 已开启，RenoDX HDR 已关闭。" : "NR 已关闭，已请求恢复 RenoDX HDR。"));
+            ImGui::InsertNotification(toast);
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
@@ -3447,186 +3448,158 @@ static void RenderInputExtras(Config* config, float menuResScale, const NrCommon
     ImGui::PopItemWidth();
 }
 
-// F6 internal HDR10 lives beside the NR HDR controls. The set mirrors the
-// RenoDX-derived keys implemented by the F6 shader; NR HDR always wins.
-static void RenderF6HdrSection(Config* config, float menuResScale)
+// Bypass the outer menu's translation dictionary here. RenoDX has its own
+// language setting, and every row retains a stable ID based on its INI key.
+static bool RenoControl(const f6hdr::RenoField& field, f6hdr::RenoSettings& values, bool chinese)
 {
-    if (!GameRouting::IsGenshinExecutable(Util::ExePath().native())) return;
-    auto& runtime = f6hdr::Runtime();
-    runtime.Load(Util::DllPath().parent_path());
-    auto live = runtime.Snapshot();
-    const auto tr = [](const char* cn, const char* en) { return NextgenUi::English() ? en : cn; };
-    const bool nr = config->DlssNrEnabled.value_or_default();
-    if (nr && live.enabled) {
-        runtime.DisableForNr();
-        live = runtime.Snapshot();
+    using f6hdr::Control;
+    const auto text = chinese ? field.cn : field.en;
+    float& value = values.*field.member;
+    const auto before = value;
+    ImGui::PushID(field.name);
+    ImGui::BeginDisabled(!field.Enabled(values));
+    const char* format = nullptr;
+    const char* const* items = nullptr;
+    const char* const mode[] = {chinese ? "简单" : "Simple", chinese ? "中级" : "Intermediate", chinese ? "高级" : "Advanced"};
+    const char* const language[] = {"zh-CN", "en-US"};
+    const char* const mapper[] = {"Vanilla", "RenoDRT", "Genshin SDR Filmic"};
+    const char* const scaling[] = {"Native", "PsychoV"};
+    const char* const toggle[] = {chinese ? "关闭" : "Off", chinese ? "开启" : "On"};
+    const char* const gamma[] = {toggle[0], f6hdr::GammaLabels[1], f6hdr::GammaLabels[2]};
+    switch (field.control) {
+    case Control::Mode: items = mode; break;
+    case Control::Language: items = language; break;
+    case Control::Mapper: items = mapper; break;
+    case Control::Scaling: items = scaling; break;
+    case Control::Toggle: items = toggle; break;
+    case Control::Gamma: items = gamma; break;
+    case Control::Hundredths: format = "%.2f"; break;
+    case Control::Tenths: format = "%.1f"; break;
+    case Control::Percent: format = "%d%%"; break;
+    case Control::Whole: format = "%d"; break;
     }
 
-    static bool pendingSave = false;
-    static bool saveFailed = false;
-    bool edited = false;
-    bool saveNow = false;
-
-    if (!NextgenSection::Header(tr("F6 内置 HDR10###f6hdr", "F6 internal HDR10###f6hdr"),
-                                ImGuiTreeNodeFlags_DefaultOpen))
-        return;
-
-    const char* status = nullptr;
-    ImVec4 statusColour = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-    if (nr) {
-        status = tr("NR 已开启：正在使用 NR HDR，F6 内置 HDR10 已关闭。",
-                    "NR is on: using NR HDR; F6 internal HDR10 is off.");
-        statusColour = ImVec4(0.95f, 0.7f, 0.3f, 1.0f);
-    } else if (live.enabled && live.bridgeReady && live.outputPq) {
-        status = tr("已生效：R10 / PQ / BT.2020。", "Active: R10 / PQ / BT.2020.");
-        statusColour = ImVec4(0.45f, 0.85f, 0.5f, 1.0f);
-    } else if (live.enabled && live.bridgeReady) {
-        status = tr("HDR 呈现端已创建，但当前输出 SDR；请检查桌面 HDR 或当前游戏路线。",
-                    "HDR presenter exists but output is SDR; check desktop HDR or the current route.");
-        statusColour = ImVec4(0.95f, 0.7f, 0.3f, 1.0f);
-    } else if (live.enabled) {
-        status = tr("已保存；重启游戏后创建 HDR 呈现端。",
-                    "Saved; restart the game to create the HDR presenter.");
-        statusColour = ImVec4(0.95f, 0.7f, 0.3f, 1.0f);
+    if (items) {
+        const auto row = NextgenSliderStyle::Layout(true);
+        NextgenSliderStyle::RowLabel(text, row);
+        ImGui::SetNextItemWidth(row.rail);
+        if (ImGui::BeginCombo("##choice", items[static_cast<int>(value)])) {
+            for (int i = 0; i <= static_cast<int>(field.high); ++i) {
+                const bool selected = static_cast<int>(value) == i;
+                if (ImGui::Selectable(items[i], selected)) value = static_cast<float>(i);
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
     } else {
-        status = tr("未启用：使用游戏原始 SDR 呈现。", "Off: using the game's original SDR presentation.");
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, NextgenUi::ReadableTextColor(statusColour));
-    MenuText::TextWrapped("%s", status);
-    ImGui::PopStyleColor();
-
-    if (!live.filePresent)
-        MenuText::TextWrapped("%s", tr("未找到 F6-HDR.ini；保存后会创建。",
-                                      "F6-HDR.ini not found; it will be created on save."));
-    if (!live.valid)
-        MenuText::TextWrapped("%s", tr("F6-HDR.ini 含有无效值；修正并保存后重启。",
-                                      "F6-HDR.ini contains invalid values; fix, save and restart."));
-    if (live.restartRequired)
-        MenuText::TextWrapped("%s", tr("需要重启游戏才能应用当前启用状态。",
-                                      "Restart the game to apply the current enabled state."));
-    if (saveFailed)
-        MenuText::TextWrapped("%s", tr("写入 F6-HDR.ini 失败；请检查文件权限。",
-                                      "Failed to write F6-HDR.ini; check file permissions."));
-    if (nr)
-        MenuText::TextWrapped("%s", tr("关闭 NR 后可编辑 F6 内置 HDR10。",
-                                      "Disable NR to edit F6 internal HDR10."));
-
-    const auto defaults = f6hdr::ReleaseDefaults();
-    auto settings = live.settings;
-    const float sliderWidth = 220.0f * menuResScale;
-
-    auto sliderRow = [&](const char* labelCn, const char* labelEn, const char* id, float& field,
-                         float low, float high, const char* format, float scale, float resetRaw) {
-        char label[256];
-        char reset[128];
-        std::snprintf(label, sizeof(label), "%s###%s", tr(labelCn, labelEn), id);
-        std::snprintf(reset, sizeof(reset), "%s##%s", tr("重置", "Reset"), id);
-        float shown = std::clamp(field * scale, low, high);
-        if (MenuText::SliderFloat(label, &shown, low, high, format, ImGuiSliderFlags_AlwaysClamp)) {
-            field = shown / scale;
-            edited = true;
-        }
-        ImGui::SameLine();
-        const bool atDefault = std::fabs(shown - resetRaw * scale) <= 1e-4f;
-        if (MenuText::SmallButton(reset, !atDefault)) {
-            field = resetRaw;
-            edited = true;
-            saveNow = true;
-        }
-    };
-
-    ImGui::BeginDisabled(nr);
-    {
-        bool enabled = live.enabled;
-        const bool changed = MenuText::CheckboxInline(
-            tr("启用 F6 内置 HDR10（与 NR HDR 互斥）###f6hdr-enabled",
-               "Enable F6 internal HDR10 (exclusive with NR HDR)###f6hdr-enabled"), &enabled);
-        if (changed) {
-            runtime.SetEnabled(enabled);
-            live = runtime.Snapshot();
-            edited = true;
-            saveNow = true;
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", tr("关闭本项恢复游戏原始呈现。开启 NR 会自动关闭本项；切换 HDR 来源需重启游戏。",
-                                       "Off restores the game presentation. Enabling NR turns this off; switching HDR sources needs a restart."));
-
-        MenuText::TextDisabled("%s", tr("拖动滑条实时生效；按住 Ctrl 可微调，点击数值可直接输入。",
-                                        "Sliders apply live; hold Ctrl for fine drag, or click the number to type a value."));
-
-        ImGui::PushItemWidth(sliderWidth);
-        MenuText::SeparatorText(tr("色调映射", "Tone mapping"));
-        sliderRow("峰值亮度（nits）", "Peak brightness (nits)", "f6hdr-peak", settings.peakNits,
-                  100.0f, 10000.0f, "%.0f", 1.0f, defaults.peakNits);
-        settings.gameNits = std::clamp(settings.gameNits, 40.0f, settings.peakNits);
-        settings.uiNits = std::clamp(settings.uiNits, 40.0f, settings.peakNits);
-        sliderRow("游戏亮度（nits）", "Game brightness (nits)", "f6hdr-game", settings.gameNits,
-                  40.0f, settings.peakNits, "%.0f", 1.0f, std::min(defaults.gameNits, settings.peakNits));
-        sliderRow("原生胶片曲线强度（%）", "Native filmic strength (%)", "f6hdr-filmic", settings.filmic,
-                  0.0f, 100.0f, "%.0f", 100.0f, defaults.filmic);
-
-        MenuText::SeparatorText(tr("场景调整", "Scene grading"));
-        sliderRow("LUT 强度（%）", "LUT strength (%)", "f6hdr-lut", settings.lutStrength,
-                  0.0f, 100.0f, "%.0f", 100.0f, defaults.lutStrength);
-
-        MenuText::SeparatorText(tr("自定义色彩调整", "Custom color grading"));
-        sliderRow("调色强度（%）", "Color grading strength (%)", "f6hdr-strength", settings.strength,
-                  0.0f, 100.0f, "%.0f", 100.0f, defaults.strength);
-        sliderRow("曝光", "Exposure", "f6hdr-exposure", settings.exposure,
-                  0.25f, 4.0f, "%.2f", 1.0f, defaults.exposure);
-        sliderRow("高光", "Highlights", "f6hdr-highlights", settings.highlights,
-                  10.0f, 100.0f, "%.0f", 50.0f, defaults.highlights);
-        sliderRow("阴影", "Shadows", "f6hdr-shadows", settings.shadows,
-                  10.0f, 100.0f, "%.0f", 50.0f, defaults.shadows);
-        sliderRow("对比度", "Contrast", "f6hdr-contrast", settings.contrast,
-                  25.0f, 75.0f, "%.0f", 50.0f, defaults.contrast);
-        sliderRow("高光对比度", "Contrast highlights", "f6hdr-contrast-high", settings.contrastHigh,
-                  70.0f, 130.0f, "%.0f", 100.0f, defaults.contrastHigh);
-        sliderRow("阴影对比度", "Contrast shadows", "f6hdr-contrast-low", settings.contrastLow,
-                  70.0f, 130.0f, "%.0f", 100.0f, defaults.contrastLow);
-        sliderRow("饱和度", "Saturation", "f6hdr-saturation", settings.saturation,
-                  0.0f, 100.0f, "%.0f", 50.0f, defaults.saturation);
-        sliderRow("高光溢出", "Blowout", "f6hdr-blowout", settings.blowout,
-                  0.0f, 100.0f, "%.0f", 100.0f, defaults.blowout);
-
-        MenuText::SeparatorText(tr("伽马", "Gamma"));
-        sliderRow("场景伽马", "Scene gamma", "f6hdr-gamma", settings.gamma,
-                  1.8f, 2.6f, "%.2f", 1.0f, defaults.gamma);
-        sliderRow("界面伽马", "UI gamma", "f6hdr-ui-gamma", settings.uiGamma,
-                  1.8f, 2.6f, "%.2f", 1.0f, defaults.uiGamma);
-
-        MenuText::SeparatorText(tr("界面", "UI"));
-        sliderRow("界面亮度（nits）", "UI brightness (nits)", "f6hdr-ui", settings.uiNits,
-                  40.0f, settings.peakNits, "%.0f", 1.0f, std::min(defaults.uiNits, settings.peakNits));
-        ImGui::PopItemWidth();
-
-        ImGui::Spacing();
-        if (MenuText::SmallButton(tr("重置全部##f6hdr-reset-all", "Reset all##f6hdr-reset-all"))) {
-            settings = defaults;
-            edited = true;
-            saveNow = true;
+        std::string label = std::string(text) + "###value";
+        // The Opti fine-drag helper uses a 0.05 step for floats. Use its
+        // integer path for whole values so a single fine step is not lost.
+        if (field.control == Control::Whole || field.control == Control::Percent) {
+            int whole = static_cast<int>(value);
+            if (NextgenSliderStyle::Render(text, label.c_str(), &whole, static_cast<int>(field.low),
+                    static_cast<int>(field.high), format, ImGuiSliderFlags_AlwaysClamp, ImGui::SliderInt))
+                value = static_cast<float>(whole);
+        } else if (NextgenSliderStyle::Render(text, label.c_str(), &value, field.low, field.high, format,
+                                             ImGuiSliderFlags_AlwaysClamp, ImGui::SliderFloat)) {
+            value = std::isfinite(value) ? field.Rounded(std::clamp(value, field.low, field.high)) : before;
         }
     }
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (NextgenSliderStyle::ResetButton("##reset", chinese ? "单项重置" : "Reset item", value != field.Default()))
+        value = field.Default();
+    ImGui::PopID();
+    return value != before;
+}
 
-    if (edited) runtime.UpdateSettings(settings);
-    if (saveNow) {
-        saveFailed = !runtime.Save();
-        pendingSave = false;
-    } else if (edited) {
-        pendingSave = true;
+static void RenderF6HdrSection(Config* config)
+{
+    if (!GameRouting::IsGenshinExecutable(Util::ExePath().native())) return;
+    auto& runtime = f6hdr::Runtime();
+    if (!runtime.Loaded()) runtime.Load(Util::DllPath().parent_path());
+    runtime.SyncNr(config->DlssNrEnabled.value_or_default());
+    auto live = runtime.Snapshot();
+    const bool chinese = live.settings.Chinese();
+    const auto tr = [chinese](const char* cn, const char* en) { return chinese ? cn : en; };
+    if (!NextgenSection::Header("RenoDX HDR###f6hdr", ImGuiTreeNodeFlags_DefaultOpen)) return;
+
+    ImGui::BeginDisabled(live.nr);
+    bool wanted = live.enabled;
+    if (SettingsUi::SwitchRow(tr("启用 RenoDX HDR###reno-enabled", "Enable RenoDX HDR###reno-enabled"), &wanted)) {
+        runtime.SetEnabled(wanted);
+        live = runtime.Snapshot();
     }
-    if (pendingSave && !ImGui::IsAnyItemActive()) {
-        saveFailed = !runtime.Save();
-        pendingSave = false;
+    ImGui::EndDisabled();
+
+    const char* owner = live.manualOff ? tr("无 HDR 处理，游戏直通", "No HDR processing, game passthrough")
+                                      : tr("游戏直通", "Game passthrough");
+    if (live.addonConflict) {
+        owner = tr("外部插件冲突", "External add-on conflict");
+    } else if (live.nr) {
+        owner = live.NrHdrActive() ? "NR HDR" : tr("已请求 NR，尚无 HDR 写入", "NR requested, no HDR write");
+    } else if (live.RenoHdrActive()) {
+        owner = "RenoDX HDR";
     }
+    const char* signal = !live.bridgeReady ? tr("未接入", "Unavailable") : live.outputPq ? "PQ / BT.2020" :
+                         live.outputScRgb ? "scRGB" : tr("SDR 或未声明 HDR", "SDR or undeclared HDR");
+    ImGui::TextWrapped(tr("处理来源  %s    输出  %s    NR %s    %s", "Owner  %s    Output  %s    NR %s    %s"),
+                       owner, signal, live.nr ? tr("开", "on") : tr("关", "off"),
+                       live.manualOff ? tr("手动关闭", "Manual off") : tr("自动切换", "Automatic"));
+    if (live.addonConflict)
+        ImGui::TextWrapped("%s", tr("检测到独立 RenoDX 插件。请仅保留一个 HDR 处理来源。",
+                                    "A separate RenoDX add-on is loaded. Keep only one HDR mapper active."));
+    else if (live.nr)
+        ImGui::TextDisabled("%s", tr("关闭 NR 后自动恢复 RenoDX HDR。", "Turning NR off restores RenoDX HDR."));
+    else if (live.enabled && !live.outputPq)
+        ImGui::TextWrapped("%s", tr("需要游戏原生 HDR10 和已开启 HDR 的显示器。", "Native game HDR10 and an HDR-enabled display are required."));
+    else if (live.enabled && live.valid && !live.nativeReady)
+        ImGui::TextWrapped("%s", tr("原版着色器资源不可用，请检查参考文件和当前渲染路径。", "Original shaders unavailable. Check the reference file and the active rendering path."));
+    else if (live.enabled && live.valid && !live.nativeMask)
+        ImGui::TextDisabled("%s", tr("尚未命中原版着色器。", "No original shaders matched yet."));
+    else if (live.enabled && live.valid)
+        ImGui::TextDisabled(tr("本轮命中  LUT %u/3    泛光 %s    视频 %s", "Session matches  LUT %u/3    Bloom %s    Video %s"),
+            static_cast<unsigned>(std::popcount(live.nativeMask & 7u)), (live.nativeMask & 8) ? tr("是", "yes") : tr("否", "no"),
+            (live.nativeMask & 16) ? tr("是", "yes") : tr("否", "no"));
+    if (!live.valid)
+        ImGui::TextWrapped("%s", tr("配置异常，RenoDX 已暂停。请检查默认回填项并保存设置。", "RenoDX paused. Review defaulted fields and save settings."));
+    if (live.saveFailed)
+        ImGui::TextWrapped("%s", tr("F6-HDR.ini 写入失败，检查文件权限后再次保存。", "Could not write F6-HDR.ini. Check file permissions and save again."));
+
+    const char* const presets[] = {tr("预设 #1","Preset #1"), tr("预设 #2","Preset #2"), tr("预设 #3","Preset #3")};
+    int slot = live.preset - 1;
+    if (NextgenChoiceStyle::Segmented("##reno-preset", &slot, presets, 3)) {
+        runtime.SelectPreset(slot + 1);
+        live = runtime.Snapshot();
+    }
+
+    const char* const titles[] = {"", tr("色调映射","Tone Mapping"), tr("场景调整","Scene Grading"),
+        tr("自定义色彩调整","Custom Color Grading"), tr("伽马","Gamma"), tr("界面","UI"),
+        tr("视频","Video"), tr("资源升级","Resource Upgrades")};
+    auto settings = live.settings;
+    auto group = f6hdr::Group::Base;
+    bool changed = false;
+    for (const auto& field : f6hdr::RenoFields) {
+        if (!field.Visible(settings)) continue;
+        if (group != field.group) {
+            group = field.group;
+            ImGui::SeparatorText(titles[static_cast<size_t>(group)]);
+        }
+        changed |= RenoControl(field, settings, chinese);
+    }
+    if (changed) runtime.UpdateSettings(settings);
+    ImGui::SeparatorText(tr("选项", "Options"));
+    if (ImGui::SmallButton(tr("重置全部###reno-reset", "Reset All###reno-reset")))
+        runtime.ResetPreset();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("仅重置当前预设。", "Restore only the selected preset."));
 }
 
 // HDR owns exposure interpretation and LUT presentation. The controls retain their existing
 // Config fields and runtime consumers; this is only a navigation reclassification.
 static void RenderHdrPage(Config* config, float menuResScale)
 {
-    RenderF6HdrSection(config, menuResScale);
+    RenderF6HdrSection(config);
 
     ImGui::PushItemWidth(220.0f * menuResScale);
     MenuText::SeparatorText("NR HDR");

@@ -36,6 +36,7 @@
 #include <misc/IdentifyGpu.h>
 
 #include <with_dx12/with_dx12.h>
+#include <with_dx12/RenoTrace.h>
 
 static_assert(DX11WDX12_COMMAND_BUFFER_COUNT == RCAS_Dx12::RecordingSlotCount,
               "Bridge command lists and RCAS recording resources must have the same slot count");
@@ -1216,6 +1217,7 @@ bool IFeature_Dx11wDx12::EvaluateWithOutput(ID3D11DeviceContext* InDeviceContext
                          endpoint.depth.reversed, endpoint.depth.yFlipped, Config::Instance()->HoYoShadeDepthFlipY.ObservedValue());
             }
             beforeSrInvoked = true;
+            f6hdr::native::TraceSr(InDeviceContext, f6hdr::native::Event::BeforeSr);
             const auto filtered = HoYoShade::RenderStage(endpoint);
             if (filtered.Uncertain()) {
                 // No SR consumer may read a color with uncertain barriers or
@@ -1351,8 +1353,10 @@ bool IFeature_Dx11wDx12::EvaluateWithOutput(ID3D11DeviceContext* InDeviceContext
                     usesBridgeSrTiming ? &bridgeSrRecording : nullptr, finalRegion);
             }, HookCpuTiming::ResultKind::Boolean);
         };
+        f6hdr::native::TraceSr(InDeviceContext, f6hdr::native::Event::Sr);
         dx12EvalResult = evaluateProvider();
         providerEvaluateCpu.Finish();
+        f6hdr::native::TraceSr(InDeviceContext, dx12EvalResult ? f6hdr::native::Event::SrOk : f6hdr::native::Event::SrFailed);
         static bool reportedNrOffer = false;
 
         if (!reportedNrOffer)

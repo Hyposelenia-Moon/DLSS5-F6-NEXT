@@ -50,6 +50,9 @@ struct FinishedPictureOutcome
     uint64_t sceneAttempt = 0, sceneSnapshot = 0;
     uint32_t thread = 0;
     bool bridgeEndpoint = false;
+    // Only the matching native transfer and a submitted model write qualify.
+    // A running provider, copied SDR frame or pending capture is insufficient.
+    bool nativeHdrWrite = false;
     // Correlation/veto only. Never completion or permission to retire a texture.
     GuideSourceMetadata::Ptr source;
     Microsoft::WRL::ComPtr<ID3D12Fence> fence; // actual slot completion owner, never a cast of fenceValue

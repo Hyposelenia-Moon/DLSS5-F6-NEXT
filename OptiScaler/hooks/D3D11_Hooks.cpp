@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "D3D11_Hooks.h"
+#include <with_dx12/RenoNative.h>
 #include "Dxgi_Hooks.h"
 #include "D3D11On12FactoryRoutes.h"
 #include "SwapchainCreateRule.h"
@@ -68,7 +69,7 @@ static HRESULT hkD3D11On12CreateDevice(IUnknown* pDevice, UINT Flags, const D3D_
 static void HookToDeviceLocal(ID3D11Device* device, gimi::runtime::CaptureSource source);
 struct D3D11FactoryDomain {
     template<class... Args> static void Returned(HRESULT result,Args... args) {
-        if ((!gimi::runtime::CaptureEnabled() && !taa::NeedsHooks()) || FAILED(result)) return;
+        if ((!gimi::runtime::CaptureEnabled() && !taa::NeedsHooks() && !f6hdr::native::IsTarget()) || FAILED(result)) return;
         const auto arguments=std::tuple<Args...>(args...);
         constexpr size_t deviceIndex=sizeof...(Args)==12 ? 9 : 7;
         auto** device=std::get<deviceIndex>(arguments);
@@ -281,6 +282,7 @@ template<size_t Index> static HRESULT hkCreatePixelShader(ID3D11Device* device,c
     if(SUCCEEDED(result) && shader && *shader){
         if(scope.outer) { DrawObservationDx11::RememberShader(*shader,DrawObservationDx11::ShaderByteHash(bytes,size),size);
             taa::RememberShader(*shader,bytes,size); }
+        if(scope.outer && !linkage) f6hdr::native::Remember(*shader,bytes,size,false);
         if(ModCreationEnabled(device))gimi::runtime::ShaderCreated(device,*shader,bytes,size,false,linkage!=nullptr);}
     return result;
 }
@@ -305,6 +307,7 @@ template<size_t Index> static HRESULT hkVisibleCreateComputeShader(ID3D11Device*
     auto call=computeHooks.Acquire(Index);
     const auto result=call.Get()(device,bytes,size,linkage,shader);
     if (SUCCEEDED(result) && shader && *shader && scope.outer) {
+        if (!linkage) f6hdr::native::Remember(*shader,bytes,size,true);
         DrawObservationDx11::RememberShader(*shader,DrawObservationDx11::ShaderByteHash(bytes,size),size);
         taa::RememberShader(*shader,bytes,size);
     }
@@ -581,7 +584,8 @@ static HRESULT hkD3D11CreateDevice(IDXGIAdapter* pAdapter, D3D_DRIVER_TYPE Drive
 
 
 
-    if (result == S_OK && ppDevice != nullptr && *ppDevice != nullptr && (gimi::runtime::CaptureEnabled() || State::Instance().currentD3D12Device == nullptr))
+    if (result == S_OK && ppDevice != nullptr && *ppDevice != nullptr &&
+        (gimi::runtime::CaptureEnabled() || State::Instance().currentD3D12Device == nullptr || f6hdr::native::IsTarget()))
     {
         LOG_INFO("Device captured");
         HookToDeviceLocal(*ppDevice, gimi::runtime::CaptureSource::DeviceCreation);
@@ -726,7 +730,8 @@ static HRESULT hkD3D11CreateDeviceAndSwapChain(IDXGIAdapter* pAdapter, D3D_DRIVE
     if (SUCCEEDED(result)) F6Neo::OnDevice(ppDevice ? *ppDevice : nullptr, ppImmediateContext ? *ppImmediateContext : nullptr, ppSwapChain ? *ppSwapChain : nullptr);
 #endif
 
-    if (SUCCEEDED(result) && ppDevice != nullptr && *ppDevice != nullptr && (gimi::runtime::CaptureEnabled() || State::Instance().currentD3D12Device == nullptr))
+    if (SUCCEEDED(result) && ppDevice != nullptr && *ppDevice != nullptr &&
+        (gimi::runtime::CaptureEnabled() || State::Instance().currentD3D12Device == nullptr || f6hdr::native::IsTarget()))
     {
         LOG_INFO("Device captured");
         HookToDeviceLocal(*ppDevice, gimi::runtime::CaptureSource::DeviceCreation);

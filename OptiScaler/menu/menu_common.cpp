@@ -1986,25 +1986,25 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
         if (inputDlssNr)
         {
             inputDlssNr = false;
-            const auto f6HdrBefore = f6hdr::Runtime().Snapshot();
-            config->DlssNrEnabled = !config->DlssNrEnabled.value_or_default();
-            LOG_DEBUG("Neural Rendering toggle key pressed, setting DlssNrEnabled to {}",
-                      config->DlssNrEnabled.value_or_default());
-            const bool f6HdrClosed = config->DlssNrEnabled.value_or_default() &&
-                                     f6hdr::Runtime().DisableForNr();
-
+            const bool nr = !config->DlssNrEnabled.value_or_default();
+            config->DlssNrEnabled = nr;
+            LOG_DEBUG("Neural Rendering toggle key pressed, setting DlssNrEnabled to {}", nr);
+            const bool genshin = GameRouting::IsGenshinExecutable(Util::ExePath().native());
+            if (genshin) {
+                auto& runtime = f6hdr::Runtime();
+                if (!runtime.Loaded()) runtime.Load(Util::DllPath().parent_path());
+                runtime.SyncNr(nr);
+                runtime.SaveIfDirty();
+            }
             ImGuiToast toast { ImGuiToastType::Info, 2000 };
             toast.setTitle(MenuText::Translate("DLSS 神经渲染").c_str());
-            toast.setContent("%s", MenuText::Translate(config->DlssNrEnabled.value_or_default() ? "On" : "关闭").c_str());
+            if (genshin)
+                toast.setContent("%s", NextgenUi::English()
+                    ? (nr ? "NR on. RenoDX HDR disabled." : "NR off. RenoDX HDR requested.")
+                    : (nr ? "NR 已开启，RenoDX HDR 已关闭。" : "NR 已关闭，已请求恢复 RenoDX HDR。"));
+            else
+                toast.setContent("%s", MenuText::Translate(nr ? "On" : "关闭").c_str());
             ImGui::InsertNotification(toast);
-            if (f6HdrClosed) {
-                ImGuiToast note { ImGuiToastType::Warning, 6000 };
-                note.setTitle(MenuText::Translate("F6 内置 HDR10").c_str());
-                note.setContent("%s", MenuText::Translate(f6HdrBefore.bridgeReady
-                    ? "NR 已开启，F6 内置 HDR 已关闭；保存并重启游戏后使用 NR HDR。"
-                    : "NR 已开启，F6 内置 HDR 已关闭。").c_str());
-                ImGui::InsertNotification(note);
-            }
         }
 
         if (inputFpsCycle && config->ShowFps.value_or_default())
@@ -2014,7 +2014,10 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
         {
             inputMenu = false;
             ResetFgShortcut();
-            if (_isVisible) DlssNr::CommitPendingMenuEdits();
+            if (_isVisible) {
+                DlssNr::CommitPendingMenuEdits();
+                f6hdr::Runtime().SaveIfDirty();
+            }
             _isVisible = !_isVisible;
             menuOpenRequested = _isVisible;
             if (!_isVisible)
@@ -8637,7 +8640,12 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
 
     if (NextgenUi::RenderFooterLanguage())
         nextgenThemePending = true; // Apply on the next frame, outside the live style stack.
-    const bool unsaved = config->HasUnsavedSettings(GetTickCount64());
+    // Flush only after a drag ends, including when the user changes tabs.
+    // Do not retry a failing filesystem write on every rendered frame.
+    const auto hdr = f6hdr::Runtime().Snapshot();
+    if (hdr.dirty && !hdr.saveFailed && !ImGui::IsAnyItemActive())
+        f6hdr::Runtime().SaveIfDirty();
+    const bool unsaved = config->HasUnsavedSettings(GetTickCount64()) || hdr.dirty || hdr.saveFailed;
     const auto saveLabel = MenuText::StableLabel("保存设置");
     const auto closeLabel = MenuText::StableLabel("关闭");
     const auto& style = ImGui::GetStyle();
@@ -8680,7 +8688,7 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
     {
         DlssNr::CommitPendingMenuEdits();
         config->SaveIni(); // Only Config's successful persistence advances the saved snapshot.
-        f6hdr::Runtime().Save();
+        if (hdr.loaded) f6hdr::Runtime().Save();
         HoYoShade::Editor::SavePreset();
     }
     if (ImGui::IsItemHovered())
@@ -8697,6 +8705,7 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
     if (ImGui::Button(closeLabel.c_str(), closeSize))
     {
         DlssNr::CommitPendingMenuEdits();
+        f6hdr::Runtime().SaveIfDirty();
         _isVisible = false;
         menuOpenRequested = false;
         menuIntentEligibleForRebuild = false;

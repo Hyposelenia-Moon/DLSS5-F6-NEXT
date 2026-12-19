@@ -3,7 +3,12 @@ name: build-f6-hdr10
 on:
   push:
     branches: [ codex/f6-rewrite ]
+  pull_request:
+    branches: [ codex/f6-rewrite ]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -12,13 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
       - name: Build F6 HDR10 modules (Release x64)
         shell: pwsh
         run: |
-          ./tools/hdr/Build-F6Hdr.ps1 -RecompileShaders -Jobs 4
+          ./tools/hdr/Build-F6Hdr.ps1 -Jobs 4
           if ($LASTEXITCODE -ne 0) { throw "Build-F6Hdr.ps1 failed: $LASTEXITCODE" }
 
-      - name: Run F6 HDR10 tests (config, LUT, WARP GPU, WARP interop)
+      - name: Run public HDR settings and WARP bridge tests
         shell: pwsh
         continue-on-error: false
         run: |
@@ -27,7 +36,21 @@ jobs:
           if (!$vs) { throw 'VS with C++ tools not found' }
           $devCmd = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
           if (!(Test-Path -LiteralPath $devCmd)) { throw "VsDevCmd.bat not found: $devCmd" }
-          cmd /c "`"$devCmd`" -arch=amd64 -host_arch=amd64 >nul && pwsh -NoProfile -File tools\hdr\Test-F6Hdr.ps1"
+          cmd /c "`"$devCmd`" -arch=amd64 -host_arch=amd64 >nul && pwsh -NoProfile -File tools\hdr\Test-F6Hdr.ps1 -PublicOnly"
+          if ($LASTEXITCODE) { throw "Public tests failed" }
+          ./tools/hdr/compat/Test-HdrCompatibility.ps1
+
+      - name: Generate and verify public overlay
+        shell: pwsh
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          $opt = @()
+          if ($env:PR_NUMBER) { $opt = @('--pr', $env:PR_NUMBER) }
+          python -B tools/hdr/launcher/overlay.py build --bin build/release/out --out build/launcher/public.zip @opt
+          if ($LASTEXITCODE) { throw "Overlay build failed" }
+          python -B tools/hdr/launcher/overlay.py verify build/launcher/public.zip
+          if ($LASTEXITCODE) { throw "Overlay verification failed" }
 
       - name: Upload F6 HDR10 runtime artifacts
         uses: actions/upload-artifact@v7
@@ -35,8 +58,9 @@ jobs:
           name: F6-HDR10-runtime
           if-no-files-found: error
           path: |
-            build/release/out/OptiScaler.dll
-            build/release/out/F6Mod.asi
+            build/launcher/public.zip
+            build/launcher/public.zip.sha256
+            build/release/out/build-manifest.json
 
       - name: Upload build and test logs
         if: always()
@@ -47,4 +71,4 @@ jobs:
           path: |
             build/release/*.log
             build/release/*.txt
-            build/hdr-tests/**
+            build/hdr-tests/*.log
